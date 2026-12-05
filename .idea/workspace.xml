@@ -4,11 +4,7 @@
     <option name="autoReloadType" value="ALL" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="4526ee7d-abc6-49cf-b207-5eea24f74586" name="Changes" comment="new addition">
-      <change beforePath="$PROJECT_DIR$/.idea/PhishLens-AI.iml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/PhishLens-AI.iml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/.idea/vcs.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/vcs.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-    </list>
+    <list default="true" id="4526ee7d-abc6-49cf-b207-5eea24f74586" name="Changes" comment="new addition" />
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -24,6 +20,7 @@
   <component name="Git.Settings">
     <option name="INCOMING_COMMITS_CHECK_STRATEGY" value="FETCH" />
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$/extension" />
+    <option name="ROOT_SYNC" value="SYNC" />
   </component>
   <component name="GitHubPullRequestSearchHistory">{
   &quot;lastFilter&quot;: {
@@ -141,7 +138,7 @@
       <workItem from="1796449306704" duration="2212000" />
       <workItem from="1796451559280" duration="291000" />
       <workItem from="1796451861049" duration="277000" />
-      <workItem from="1796452147105" duration="5927000" />
+      <workItem from="1796452147105" duration="6063000" />
     </task>
     <task id="LOCAL-00001" summary="new addition">
       <option name="closed" value="true" />
