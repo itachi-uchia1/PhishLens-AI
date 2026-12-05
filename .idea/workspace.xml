@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="ALL" />
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="4526ee7d-abc6-49cf-b207-5eea24f74586" name="Changes" comment="new addition" />
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="FileTemplateManagerImpl">
+    <option name="RECENT_TEMPLATES">
+      <list>
+        <option value="Python Script" />
+      </list>
+    </option>
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="GitHubPullRequestSearchHistory">{
+  &quot;lastFilter&quot;: {
+    &quot;state&quot;: &quot;OPEN&quot;,
+    &quot;assignee&quot;: &quot;rrockyhero-commits&quot;
+  }
+}</component>
+  <component name="GithubPullRequestsUISettings">{
+  &quot;selectedUrlAndAccountId&quot;: {
+    &quot;url&quot;: &quot;https://github.com/itachi-uchia1/PhishLens-AI.git&quot;,
+    &quot;accountId&quot;: &quot;431d1299-b75b-4fc2-8250-2aff3895ad11&quot;
+  }
+}</component>
+  <component name="NextEditCompletionFeaturesState">
+    <decayedCancelled>
+      <entry key="MS100" value="1.0002277920573008" />
+      <entry key="MS500" value="1.202011810928457" />
+      <entry key="S2" value="2.0083401260862934" />
+      <entry key="S5" value="2.511749883225689" />
+      <entry key="S10" value="2.941075658190562" />
+      <entry key="S30" value="4.833437312157123" />
+      <entry key="S60" value="6.344737928537792" />
+      <entry key="M2" value="7.484716112558075" />
+      <entry key="M5" value="8.341473653198502" />
+      <entry key="M10" value="8.661300493892679" />
+      <entry key="M15" value="8.772048015442579" />
+      <entry key="M30" value="8.884933663657623" />
+      <entry key="H1" value="8.942191552224584" />
+      <entry key="H2" value="8.971026616548684" />
+      <entry key="H4" value="8.985495975738946" />
+      <entry key="D1" value="8.997580251698349" />
+      <entry key="W1" value="8.999654262580766" />
+    </decayedCancelled>
+    <decayedSelected>
+      <entry key="MS100" value="0.0" />
+      <entry key="MS500" value="0.0" />
+      <entry key="S2" value="0.0" />
+      <entry key="S5" value="0.0" />
+      <entry key="S10" value="0.0" />
+      <entry key="S30" value="0.0" />
+      <entry key="S60" value="0.0" />
+      <entry key="M2" value="0.0" />
+      <entry key="M5" value="0.0" />
+      <entry key="M10" value="0.0" />
+      <entry key="M15" value="0.0" />
+      <entry key="M30" value="0.0" />
+      <entry key="H1" value="0.0" />
+      <entry key="H2" value="0.0" />
+      <entry key="H4" value="0.0" />
+      <entry key="D1" value="0.0" />
+      <entry key="W1" value="0.0" />
+    </decayedSelected>
+    <decayedShown>
+      <entry key="MS100" value="0.952856510785875" />
+      <entry key="MS500" value="1.1906605429076522" />
+      <entry key="S2" value="2.0037011082824225" />
+      <entry key="S5" value="2.5091915641467044" />
+      <entry key="S10" value="2.9345331075319474" />
+      <entry key="S30" value="4.811193074393123" />
+      <entry key="S60" value="6.324039879643856" />
+      <entry key="M2" value="7.470571150716559" />
+      <entry key="M5" value="8.334645958581943" />
+      <entry key="M10" value="8.657665737316401" />
+      <entry key="M15" value="8.769573649389631" />
+      <entry key="M30" value="8.88367033836951" />
+      <entry key="H1" value="8.941553250063404" />
+      <entry key="H2" value="8.97070579243424" />
+      <entry key="H4" value="8.9853351437688" />
+      <entry key="D1" value="8.997553387907853" />
+      <entry key="W1" value="8.999650423462842" />
+    </decayedShown>
+  </component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 1,
+  &quot;fromUser&quot;: false
+}</component>
+  <component name="ProjectId" id="3N2dspiYGLjrYsLX9u5qARaUbm9" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "ASKED_SHARE_PROJECT_CONFIGURATION_FILES": "true",
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "RunOnceActivity.typescript.service.memoryLimit.init": "true",
+    "node.js.detected.package.eslint": "true",
+    "node.js.detected.package.tslint": "true",
+    "node.js.selected.package.eslint": "(autodetect)",
+    "node.js.selected.package.tslint": "(autodetect)",
+    "nodejs_package_manager_path": "npm",
+    "python.packages.toolwindow.project.migrated.to.right.top.v2": "true"
+  }
+}]]></component>
+  <component name="SharedIndexes">
+    <attachedChunks>
+      <set>
+        <option value="bundled-python-sdk-342d7f33e45b-e0583fc556d1-com.jetbrains.pycharm.pro.sharedIndexes.bundled-PY-263.7307.351" />
+      </set>
+    </attachedChunks>
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="4526ee7d-abc6-49cf-b207-5eea24f74586" name="Changes" comment="" />
+      <created>1796449305682</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1796449305682</updated>
+      <workItem from="1796449306704" duration="2212000" />
+      <workItem from="1796451559280" duration="291000" />
+    </task>
+    <task id="LOCAL-00001" summary="new addition">
+      <option name="closed" value="true" />
+      <created>1796451108441</created>
+      <option name="number" value="00001" />
+      <option name="presentableId" value="LOCAL-00001" />
+      <option name="project" value="LOCAL" />
+      <updated>1796451108441</updated>
+    </task>
+    <option name="localTasksCounter" value="2" />
+    <servers />
+  </component>
+  <component name="TypeScriptGeneratedFilesManager">
+    <option name="version" value="3" />
+  </component>
+  <component name="VcsManagerConfiguration">
+    <MESSAGE value="new addition" />
+    <option name="LAST_COMMIT_MESSAGE" value="new addition" />
+  </component>
+</project>
