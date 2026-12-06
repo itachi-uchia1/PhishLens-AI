@@ -26,7 +26,7 @@ ml_engine/
 │   ├── train_model.py            # Stratified 80/20 Random Forest trainer & bundle exporter
 │   ├── seed_mock_feedback_db.py  # Mock Backend SQLite seeder (16 scans, 12 feedback rows)
 │   ├── feedback_manager.py       # Non-intrusive review queue, gated retrain & rollback CLI
-│   └── benchmark.py              # v1 Synthetic Baseline: 100-sample ML & 10-case sanitizer benchmark
+│   └── benchmark.py              # v1 Synthetic Baseline: 100-sample ML & 16-case sanitizer benchmark
 └── tests/                        # Pytest unit and contract test suite
 ```
 
@@ -60,7 +60,7 @@ python -m scripts.feedback_manager review --db data/phishlens_mock.db
 python -m scripts.feedback_manager retrain --db data/phishlens_mock.db
 python -m scripts.feedback_manager rollback --version v1
 
-# Run v1 Synthetic Baseline (100-sample Stage 1 ML + 10-case Sanitizer benchmark)
+# Run v1 Synthetic Baseline (100-sample Stage 1 ML + 16-case Sanitizer benchmark)
 python -m scripts.benchmark
 ```
 

@@ -38,7 +38,7 @@ def test_benchmark_100_samples_latency_and_sanitizer_resilience(tmp_path: Path) 
     assert metrics["p95_latency_ms"] < 50.0
 
     sanitizer_rows = result["sanitizer_results"]
-    assert len(sanitizer_rows) == 10
+    assert len(sanitizer_rows) == 16
     assert all(row["passed"] for row in sanitizer_rows)
 
     cm_png = reports_dir / "final_confusion_matrix.png"
@@ -50,7 +50,7 @@ def test_benchmark_100_samples_latency_and_sanitizer_resilience(tmp_path: Path) 
     for section_marker in (
         "Stage 1 ML Benchmark Metrics & Latency",
         "Attack Category Breakdown",
-        "Sanitizer Prompt-Injection & PII Resilience (10/10 Passed)",
+        "Sanitizer Prompt-Injection & PII Resilience (16/16 Passed)",
         "Active Model Metadata",
     ):
         assert section_marker in report_text

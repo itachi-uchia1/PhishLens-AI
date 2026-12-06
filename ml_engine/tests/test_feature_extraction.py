@@ -204,4 +204,48 @@ def test_latency_100_extractions_under_50ms() -> None:
     assert elapsed_ms < 50.0, f"100 extractions took {elapsed_ms:.2f}ms"
 
 
-# Coded so far: Added comprehensive pytest coverage for feature extraction, domain/UPI helpers, WHOIS fallbacks, and sub-50ms latency.
+def test_homoglyph_punycode_and_zwc_hardening() -> None:
+    """Verify Punycode/Cyrillic homoglyph detection and ZWC-resistant keyword extraction."""
+    # Real legitimate ASCII domains stay distance 0.
+    assert fe.levenshtein_min_distance("paypal.com") == 0
+    assert fe.levenshtein_min_distance("sbi.co.in") == 0
+
+    # Punycode and Cyrillic homoglyph spoofs return distance 1 (never 0).
+    assert fe.levenshtein_min_distance("xn--pypal-4ve.com") == 1
+    assert fe.levenshtein_min_distance("p\u0430ypal.com") == 1
+    assert fe.levenshtein_min_distance("sb\u0456.co.in") == 1
+    assert fe.levenshtein_min_distance("paypa1.com") == 1
+
+    skel, obf = fe.normalize_homoglyph_label("xn--pypal-4ve")
+    assert skel == "paypal"
+    assert obf is True
+    assert fe.normalize_homoglyph_label("paypal") == ("paypal", False)
+
+    # Fullwidth NFKC obfuscation also flagged as spoof (distance 1).
+    assert fe.levenshtein_min_distance("\uff50\uff41\uff59\uff50\uff41\uff4c.com") == 1
+
+    # Zero-width obfuscated keywords in DOM still counted accurately.
+    zwc_features = fe.extract_features(
+        url="https://p\u0430ypal.com/login",
+        dom_text="<p>U\u200brgent: v\u200berify your a\u200bccount pass\u200bword and o\u200btp</p>",
+    )
+    assert zwc_features["levenshtein_min_distance"] == 1.0
+    assert zwc_features["suspicious_keywords_count"] >= 6.0
+
+
+def test_robust_upi_qr_parsing_case_and_encoding() -> None:
+    """Verify case-insensitive UPI://PAY, URL-encoded VPA, and comma amounts."""
+    amt, payee = fe.parse_upi_payload(
+        "UPI://PAY?pa=scam.user%40ybl&am=4%2C999.50&cu=INR"
+    )
+    assert amt == pytest.approx(4999.50)
+    assert payee == "scam.user@ybl"
+
+    amt2, payee2 = fe.parse_upi_payload(
+        {"type": "upi", "payload": "upi%3A%2F%2Fpay%3Fpa%3Dmerchant%40sbi%26am%3D1%2C250.00"}
+    )
+    assert amt2 == pytest.approx(1250.00)
+    assert payee2 == "merchant@sbi"
+
+
+# Coded so far: Added pytest coverage for Punycode/homoglyph spoofing, ZWC keyword resistance, and URL-encoded UPI QR parsing.

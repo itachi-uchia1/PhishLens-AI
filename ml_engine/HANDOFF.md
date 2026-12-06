@@ -80,9 +80,13 @@ python -m scripts.train_model
 
 ---
 
-## 3. Baseline Benchmark Scope Note (`benchmark_100.csv`)
+## 3. Baseline Benchmark Scope Note (`benchmark_100.csv`) & Adversarial Evasion Hardening
 
-The current `ml_engine/reports/benchmark_results.md` metrics (`Accuracy=1.0000`, `10/10` sanitizer resilience, `mean=7.353 ms`, `p95=8.303 ms`) represent the **v1 Synthetic Baseline** over 100 unseen synthetic fixtures (`benchmark_100.csv`) prior to merging an external 10k+ real-world URL dataset via `--external-csv`.
+The current `ml_engine/reports/benchmark_results.md` metrics represent the **v1 Synthetic Baseline** over 100 unseen synthetic fixtures (`benchmark_100.csv`) and **16/16** adversarial sanitizer checks prior to merging an external 10k+ real-world URL dataset via `--external-csv`.
+
+### Adversarial Hardening Guarantees
+- **Sanitizer (`scripts/sanitizer.py`):** Strips zero-width and bidirectional Unicode controls (`strip_invisible_unicode`), stealth tags (`<template>`, `<noscript>`, `<svg>`, `<iframe>`, `<input type="hidden">`), transparent/alpha-0 colors (`color: transparent`, `rgba(..., 0)`, `hsla(..., 0)`), matching foreground/background colors, off-screen `position: absolute`/`fixed` offsets, zero-size clipping (`clip-path: inset(100%)`, `clip: rect(0, 0, 0, 0)`, `transform: scale(0)`, `overflow: hidden` + zero dimension), redacts `cvv`/`upi pin`/`mpin` secrets, and scrubs sensitive query parameters from `form_actions`.
+- **Feature Extractor (`scripts/feature_extraction.py`):** Decodes `xn--` Punycode via `idna`, applies NFKC + Cyrillic/Greek/digit skeleton folding (`normalize_homoglyph_label`) returning `levenshtein_min_distance = 1` on spoofed brands (`xn--pypal-4ve.com`, `pаypal.com`, `sbі.co.in`), strips invisible Unicode before keyword scanning, and supports case-insensitive/URL-encoded `UPI://PAY` payloads.
 
 ---
 

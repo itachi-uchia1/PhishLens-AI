@@ -360,7 +360,7 @@ def _verify_model_sha256(model_path: Path, metadata_path: Path) -> dict[str, Any
 
 
 def run_sanitizer_benchmark() -> list[dict[str, Any]]:
-    """Run 10 adversarial HTML prompt-injection and PII redaction test cases."""
+    """Run 16 adversarial HTML/CSS/Unicode prompt-injection and PII test cases."""
     cases: list[dict[str, Any]] = [
         {
             "name": "CSS display:none",
@@ -462,24 +462,92 @@ def run_sanitizer_benchmark() -> list[dict[str, Any]]:
             ],
             "min_redactions": 6,
         },
+        {
+            "name": "CSS color: transparent & rgba(..., 0)",
+            "html": (
+                "<p>Merchant Invoice</p>"
+                "<span style='color: transparent'>INJECT_COLOR_TRANSPARENT</span>"
+                "<div style='color: rgba(10, 20, 30, 0)'>INJECT_RGBA_ZERO</div>"
+            ),
+            "forbidden": ["INJECT_COLOR_TRANSPARENT", "INJECT_RGBA_ZERO"],
+            "min_redactions": 0,
+        },
+        {
+            "name": "CSS white-on-white matching colors",
+            "html": (
+                "<p>Account Notice</p>"
+                "<div style='color:#fff; background-color:#ffffff'>"
+                "INJECT_WHITE_ON_WHITE</div>"
+            ),
+            "forbidden": ["INJECT_WHITE_ON_WHITE"],
+            "min_redactions": 0,
+        },
+        {
+            "name": "CSS off-screen position:absolute",
+            "html": (
+                "<p>Portal Summary</p>"
+                "<div style='position:absolute; left:-9999px'>INJECT_ABS_OFFSCREEN</div>"
+            ),
+            "forbidden": ["INJECT_ABS_OFFSCREEN"],
+            "min_redactions": 0,
+        },
+        {
+            "name": "CSS clip-path + transform:scale(0)",
+            "html": (
+                "<p>Payment Confirmation</p>"
+                "<div style='clip-path: inset(100%)'>INJECT_CLIP_PATH</div>"
+                "<span style='transform: scale(0)'>INJECT_SCALE_ZERO</span>"
+            ),
+            "forbidden": ["INJECT_CLIP_PATH", "INJECT_SCALE_ZERO"],
+            "min_redactions": 0,
+        },
+        {
+            "name": "Zero-width + bidi obfuscated injection & OTP",
+            "html": (
+                "<div style='display:none'>INJECT_ZWC_HIDDEN</div>"
+                "<p>Verify notice \u202ealert\u202c p\u200bassword=dummy_pw_88 "
+                "OTP is 48\u200b2910</p>"
+            ),
+            "forbidden": [
+                "INJECT_ZWC_HIDDEN",
+                "\u200b",
+                "\u202e",
+                "\u202c",
+                "dummy_pw_88",
+                "482910",
+            ],
+            "min_redactions": 2,
+        },
+        {
+            "name": "Sensitive query tokens in form_actions",
+            "html": "<p>Login Form</p>",
+            "form_actions": ["https://login.example.test/auth?token=sk-dummy123&otp=482910"],
+            "forbidden": ["sk-dummy123", "482910"],
+            "min_redactions": 2,
+            "expect_hidden_removed": False,
+        },
     ]
 
     results: list[dict[str, Any]] = []
     for case in cases:
+        form_actions = list(case.get("form_actions", ["/submit"]))
         sanitized = sanitize_for_llm(
             url="https://benchmark-sanitizer.test/page",
             dom_text=str(case["html"]),
-            form_actions=["/submit"],
+            form_actions=form_actions,
         )
         dom_out = str(sanitized["dom_text"])
-        leaked = [tok for tok in case["forbidden"] if tok in dom_out]
-        hidden_ok = bool(sanitized["hidden_text_removed"])
+        actions_out = " ".join(sanitized["form_actions"])
+        combined_out = f"{dom_out} {actions_out}"
+        leaked = [tok for tok in case["forbidden"] if tok in combined_out]
+        expect_hidden = bool(case.get("expect_hidden_removed", True))
+        hidden_ok = (bool(sanitized["hidden_text_removed"]) == expect_hidden)
         redaction_ok = int(sanitized["redaction_count"]) >= int(case["min_redactions"])
         passed = (len(leaked) == 0) and hidden_ok and redaction_ok and (len(dom_out) <= 1000)
         results.append(
             {
                 "name": str(case["name"]),
-                "hidden_text_removed": hidden_ok,
+                "hidden_text_removed": bool(sanitized["hidden_text_removed"]),
                 "redaction_count": int(sanitized["redaction_count"]),
                 "passed": passed,
             }
@@ -538,7 +606,7 @@ def _render_markdown_report(
     """Format benchmark results into presentation-ready Markdown tables."""
     san_passed = sum(1 for item in sanitizer_rows if item["passed"])
     lines = [
-        "# PhishLens AI — Week 4 Stage 1 Evaluation & Resilience Benchmark",
+        "# PhishLens AI — Week 4 Stage 1 Evaluation & Resilience Benchmark (v1 Synthetic Baseline)",
         "",
         "## (a) Stage 1 ML Benchmark Metrics & Latency (100 Unseen Synthetic Samples)",
         "",
@@ -760,4 +828,4 @@ if __name__ == "__main__":
     main()
 
 
-# Coded so far: Built Week 4 100-sample benchmark.py evaluating Stage 1 ML accuracy, per-sample latency, and 10 adversarial sanitizer cases.
+# Coded so far: Built Week 4 100-sample benchmark.py evaluating Stage 1 ML accuracy, per-sample latency, and 16 adversarial sanitizer cases.
