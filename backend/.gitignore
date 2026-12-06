@@ -1,0 +1,33 @@
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Virtual environments
+.venv/
+venv/
+
+# Python caches & build outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Model artifacts (keep directory placeholder)
+models/*
+!models/.gitkeep
+
+# Temporary and IDE files
+*.tmp
+*.log
+.DS_Store
+.idea/
+.vscode/
