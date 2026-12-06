@@ -171,6 +171,27 @@ _SCAM_UPI_HANDLES: list[str] = [
     "bonus.alert88@paytm",
 ]
 
+_PHISH_DOM_TEMPLATES: list[str] = [
+    (
+        "<h2>Immediate Account Security Alert</h2>"
+        "<p>Unusual activity detected. Verify your credentials, OTP, and banking "
+        "password immediately to avoid account restriction.</p>"
+    ),
+    (
+        "<h2>Session Verification Required</h2>"
+        "<p>Confirm your account password to restore access; login session is "
+        "currently limited.</p>"
+    ),
+    (
+        "<h2>KYC &amp; Banking Verification</h2>"
+        "<p>Urgent: enter password and OTP to validate your account.</p>"
+    ),
+    (
+        "<h2>Sign In to Continue</h2>"
+        "<p>Please authenticate your credentials and update security settings.</p>"
+    ),
+]
+
 
 def _make_row(
     url: str,
@@ -446,12 +467,8 @@ def _build_phishing_samples(
             redirect_count = 0 if rng.random() < 0.7 else 1
             whois_age = rng.randint(600, 3500)
         else:
-            dom_text = (
-                "<html><body><h2>Immediate Account Security Alert</h2>"
-                "<p>Unusual activity detected. Verify your credentials, OTP, and banking "
-                "password immediately to avoid account restriction.</p>"
-                f"<form>{pw_html}</form></body></html>"
-            )
+            phish_body = rng.choice(_PHISH_DOM_TEMPLATES)
+            dom_text = f"<html><body>{phish_body}<form>{pw_html}</form></body></html>"
             form_actions = (
                 [rng.choice(_COLLECTOR_DOMAINS)]
                 if rng.random() < 0.72

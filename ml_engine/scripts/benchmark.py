@@ -349,7 +349,7 @@ def _verify_model_sha256(model_path: Path, metadata_path: Path) -> dict[str, Any
     meta_raw = json.loads(metadata_path.read_text(encoding="utf-8"))
     if not isinstance(meta_raw, dict):
         msg = "Invalid metadata.json format."
-        raise ValueError(msg)
+        raise TypeError(msg)
 
     actual_sha = hashlib.sha256(model_path.read_bytes()).hexdigest()
     expected_sha = str(meta_raw.get("sha256", ""))

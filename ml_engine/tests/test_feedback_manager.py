@@ -64,14 +64,84 @@ def test_seed_db_and_non_intrusive_reviews_table(tmp_path: Path) -> None:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
+        verdicts = {
+            row[0]
+            for row in conn.execute("SELECT DISTINCT policy_verdict FROM scan_log").fetchall()
+        }
+        assert verdicts.issubset({"SAFE", "SUSPICIOUS", "HIGH_RISK"})
+        assert "PHISHING" not in verdicts
     finally:
         conn.close()
 
     status = get_feedback_status(db_path)
     assert status["total_scans"] == 16
     assert status["total_feedback_logs"] == 12
+    assert status["threats_blocked"] == 12
+    assert status["flagged_false_alarm_scans"] == 6
     assert status["pending_reviews"] == 12
     assert status["approved_waiting"] == 0
+    assert status["dashboard_fpr"] == 0.5
+    assert status["overall_false_alarm_rate"] == 0.375
+
+
+def test_status_handles_zero_threats_and_empty_tables(tmp_path: Path) -> None:
+    """Verify Dashboard FPR and Overall FPR safely handle division by zero."""
+    empty_db = tmp_path / "empty.db"
+    conn = sqlite3.connect(empty_db)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE scan_log (id INTEGER PRIMARY KEY, policy_verdict TEXT);
+            CREATE TABLE feedback_log (
+                id INTEGER PRIMARY KEY,
+                scan_id INTEGER,
+                user_verdict TEXT
+            );
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    stats = get_feedback_status(empty_db)
+    assert stats["threats_blocked"] == 0
+    assert stats["flagged_false_alarm_scans"] == 0
+    assert stats["dashboard_fpr"] == 0.0
+    assert stats["overall_false_alarm_rate"] == 0.0
+
+
+def test_dashboard_fpr_bounded_with_duplicate_feedback_per_scan(tmp_path: Path) -> None:
+    """Verify Dashboard FPR deduplicates by scan_id and excludes SAFE scans."""
+    db_path = tmp_path / "dup_fpr.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE scan_log (id INTEGER PRIMARY KEY, policy_verdict TEXT);
+            CREATE TABLE feedback_log (
+                id INTEGER PRIMARY KEY,
+                scan_id INTEGER,
+                user_verdict TEXT
+            );
+            INSERT INTO scan_log (id, policy_verdict) VALUES
+                (1, 'SUSPICIOUS'),
+                (2, 'HIGH_RISK'),
+                (3, 'SAFE');
+            INSERT INTO feedback_log (id, scan_id, user_verdict) VALUES
+                (1, 1, 'FALSE_ALARM'),
+                (2, 1, 'FALSE_ALARM'),
+                (3, 3, 'FALSE_ALARM');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    stats = get_feedback_status(db_path)
+    assert stats["threats_blocked"] == 2
+    assert stats["flagged_false_alarm_scans"] == 1
+    assert stats["dashboard_fpr"] == 0.5
+    assert 0.0 <= stats["dashboard_fpr"] <= 1.0
 
 
 def test_poisoning_defense_versioned_retrain_safety_gate_and_rollback(tmp_path: Path) -> None:
@@ -83,7 +153,7 @@ def test_poisoning_defense_versioned_retrain_safety_gate_and_rollback(tmp_path: 
     models_dir = tmp_path / "models"
     reports_dir = tmp_path / "reports"
 
-    build_dataset(output_path=data_path, n_per_class=350, seed=42)
+    build_dataset(output_path=data_path, n_per_class=800, seed=42)
     v1_res = train_and_export(
         data_path=data_path,
         models_dir=models_dir,
