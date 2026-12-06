@@ -15,6 +15,8 @@ from typing import Any
 
 import pandas as pd
 
+from scripts.feature_extraction import extract_domain, extract_registered_domain
+
 DATASET_COLUMNS: list[str] = [
     "url",
     "dom_text",
@@ -24,6 +26,7 @@ DATASET_COLUMNS: list[str] = [
     "whois_age_days",
     "label",
     "source",
+    "domain_group",
 ]
 
 _DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "data" / "dataset.csv"
@@ -213,6 +216,7 @@ def _make_row(
         "whois_age_days": int(whois_age_days),
         "label": int(label),
         "source": source,
+        "domain_group": extract_registered_domain(url) or extract_domain(url),
     }
 
 
@@ -255,14 +259,35 @@ def _build_benign_samples(
     n_samples: int,
     rng: random.Random,
     seen_urls: set[str],
+    excluded_domains: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate diverse benign pages including legitimate login and UPI payment portals."""
     rows: list[dict[str, Any]] = []
+    general_pool = _BENIGN_GENERAL_DOMAINS
+    auth_pool = _BENIGN_AUTH_PORTALS
+    if excluded_domains:
+        filtered_general = [
+            item
+            for item in _BENIGN_GENERAL_DOMAINS
+            if (extract_registered_domain(item[0]) or extract_domain(item[0]))
+            not in excluded_domains
+        ]
+        if filtered_general:
+            general_pool = filtered_general
+        filtered_auth = [
+            item
+            for item in _BENIGN_AUTH_PORTALS
+            if (extract_registered_domain(item[0]) or extract_domain(item[0]))
+            not in excluded_domains
+        ]
+        if filtered_auth:
+            auth_pool = filtered_auth
+
     # Mix ~45% general informational pages and ~55% legitimate auth/checkout portals.
     for idx in range(n_samples):
         is_auth_portal = (idx % 20) >= 9
         if not is_auth_portal:
-            domain, desc, base_age = rng.choice(_BENIGN_GENERAL_DOMAINS)
+            domain, desc, base_age = rng.choice(general_pool)
             path = rng.choice(_BENIGN_GENERAL_PATHS)
             url = _dedupe_url(f"https://{domain}{path}", idx, seen_urls)
             dom_text = f"<html><body><h1>{domain}</h1><p>{desc}</p></body></html>"
@@ -288,7 +313,7 @@ def _build_benign_samples(
             )
             continue
 
-        domain, upi_handle_prefix, title, base_age = rng.choice(_BENIGN_AUTH_PORTALS)
+        domain, upi_handle_prefix, title, base_age = rng.choice(auth_pool)
         sub = rng.choice(_BENIGN_AUTH_SUBDOMAINS)
         path = rng.choice(_BENIGN_AUTH_PATHS)
         # Occasional newer startup or promo microsite for realistic natural feature overlap.
@@ -546,6 +571,10 @@ def load_external_csv(csv_path: Path) -> pd.DataFrame:
         if label is None:
             continue
 
+        src_val = _optional_str(rec, "source", "").strip() or "external_csv"
+        dom_group = _optional_str(rec, "domain_group", "").strip() or (
+            extract_registered_domain(url) or extract_domain(url)
+        )
         cleaned_rows.append(
             {
                 "url": url,
@@ -555,7 +584,8 @@ def load_external_csv(csv_path: Path) -> pd.DataFrame:
                 "redirect_count": _optional_int(rec, "redirect_count", 0),
                 "whois_age_days": _optional_int(rec, "whois_age_days", 0),
                 "label": label,
-                "source": "external_csv",
+                "source": src_val,
+                "domain_group": dom_group,
             }
         )
 
@@ -565,16 +595,48 @@ def load_external_csv(csv_path: Path) -> pd.DataFrame:
     return ext_df
 
 
+def load_excluded_domains(csv_path: Path | None) -> set[str]:
+    """Load normalized registered and raw domains from a held-out benchmark CSV."""
+    if csv_path is None:
+        return set()
+    raw_df = pd.read_csv(csv_path)
+    raw_df.columns = [str(col).strip().lower() for col in raw_df.columns]
+    excluded: set[str] = set()
+    for col_name in ("url", "domain", "domain_group"):
+        if col_name not in raw_df.columns:
+            continue
+        for raw_val in raw_df[col_name]:
+            if pd.isna(raw_val):
+                continue
+            text = str(raw_val).strip()
+            if not text:
+                continue
+            reg = extract_registered_domain(text)
+            dom = extract_domain(text)
+            if reg:
+                excluded.add(reg)
+            if dom:
+                excluded.add(dom)
+    return excluded
+
+
 def build_dataset(
     output_path: Path = _DEFAULT_OUTPUT,
     n_per_class: int = 2000,
     seed: int = 42,
     external_csv: Path | None = None,
+    exclude_csv: Path | None = None,
 ) -> pd.DataFrame:
-    """Build deterministic starter dataset, optionally merge external CSV, and save."""
+    """Build deterministic starter dataset, merge external CSV, strip excluded domains, and save."""
+    excluded_domains = load_excluded_domains(exclude_csv)
     rng = random.Random(seed)
     seen_urls: set[str] = set()
-    benign_rows = _build_benign_samples(n_per_class, rng, seen_urls)
+    benign_rows = _build_benign_samples(
+        n_per_class,
+        rng,
+        seen_urls,
+        excluded_domains=excluded_domains or None,
+    )
     phish_rows = _build_phishing_samples(n_per_class, rng, seen_urls)
 
     combined = benign_rows + phish_rows
@@ -585,6 +647,15 @@ def build_dataset(
         ext_df = load_external_csv(external_csv)
         if not ext_df.empty:
             df = pd.concat([df, ext_df], ignore_index=True)
+
+    if excluded_domains and not df.empty:
+        keep_mask = [
+            (extract_registered_domain(str(u)) not in excluded_domains)
+            and (extract_domain(str(u)) not in excluded_domains)
+            and (str(dg).strip() not in excluded_domains)
+            for u, dg in zip(df["url"], df["domain_group"], strict=True)
+        ]
+        df = df.loc[keep_mask].copy()
 
     df = df.drop_duplicates(subset=["url"], keep="first")
     df = df.sample(frac=1.0, random_state=seed).reset_index(drop=True)
@@ -621,6 +692,12 @@ def main() -> None:
         default=None,
         help="Optional external CSV with url and label columns to merge.",
     )
+    parser.add_argument(
+        "--exclude-csv",
+        type=Path,
+        default=None,
+        help="Optional CSV of held-out URLs/domains to strip strictly from training.",
+    )
     args = parser.parse_args()
 
     df = build_dataset(
@@ -628,13 +705,15 @@ def main() -> None:
         n_per_class=args.n_per_class,
         seed=args.seed,
         external_csv=args.external_csv,
+        exclude_csv=args.exclude_csv,
     )
     counts = df["label"].value_counts().to_dict()
     quishing_count = int((df["source"] == "synthetic_quishing_upi").sum())
+    unique_groups = int(df["domain_group"].nunique()) if not df.empty else 0
     print(
         f"Dataset saved to {args.output} | total={len(df)} | "
         f"benign={counts.get(0, 0)} | phishing={counts.get(1, 0)} | "
-        f"quishing_traps={quishing_count}"
+        f"quishing_traps={quishing_count} | unique_domains={unique_groups}"
     )
 
 

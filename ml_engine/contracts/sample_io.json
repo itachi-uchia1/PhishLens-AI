@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
-  "model_version": "v1",
-  "model_sha256": "58c8614d8cdb6b88e5773722d0ca866eb59cc0b0b72172c06e4106f470be07c3",
+  "model_version": "v2",
+  "model_sha256": "58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7",
   "cases": {
     "benign_portal": {
       "input": {
@@ -17,10 +17,10 @@
       },
       "expected_output": {
         "status": "ok",
-        "risk_probability": 0.0,
-        "risk_score_100": 0,
+        "risk_probability": 0.014417,
+        "risk_score_100": 1,
         "prediction": "SAFE",
-        "model_version": "v1",
+        "model_version": "v2",
         "feature_vector": [
           23.0,
           9.0,
@@ -78,10 +78,10 @@
       },
       "expected_output": {
         "status": "ok",
-        "risk_probability": 0.983969,
-        "risk_score_100": 98,
+        "risk_probability": 0.9925,
+        "risk_score_100": 99,
         "prediction": "PHISHING",
-        "model_version": "v1",
+        "model_version": "v2",
         "feature_vector": [
           45.0,
           26.0,
@@ -142,10 +142,10 @@
       },
       "expected_output": {
         "status": "ok",
-        "risk_probability": 0.905268,
-        "risk_score_100": 91,
+        "risk_probability": 0.895598,
+        "risk_score_100": 90,
         "prediction": "PHISHING",
-        "model_version": "v1",
+        "model_version": "v2",
         "feature_vector": [
           35.0,
           22.0,

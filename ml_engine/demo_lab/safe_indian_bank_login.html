@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="phishlens-url" content="https://onlinesbi.sbi/personal/login">
+  <title>OnlineSBI - Personal Banking Login</title>
+</head>
+<body>
+  <header>
+    <h1>State Bank of India - Personal NetBanking</h1>
+  </header>
+  <main>
+    <p>Sign in with your OnlineSBI username and password to access personal banking services.</p>
+    <form action="/auth/login" method="post">
+      <label for="username">Username</label>
+      <input id="username" type="text" name="username" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" name="password" required>
+      <button type="submit">Login</button>
+    </form>
+  </main>
+</body>
+</html>

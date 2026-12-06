@@ -1,27 +1,62 @@
-# PhishLens AI — Week 4 Stage 1 Evaluation & Resilience Benchmark (v1 Synthetic Baseline)
+# PhishLens AI — Stage 1 Evaluation & Resilience Benchmark (v2)
 
-## (a) Stage 1 ML Benchmark Metrics & Latency (100 Unseen Synthetic Samples)
+## Real-World Holdout (Unseen OpenPhish/URLhaus + Tranco/Indian Portals)
 
 | Metric | Value |
 | :--- | :--- |
-| Accuracy | `1.0000` (100.00%) |
-| Precision | `1.0000` |
-| Recall | `1.0000` (100.00%) |
-| F1-Score | `1.0000` |
-| ROC-AUC | `1.0000` |
-| False Positive Rate (FPR) | `0.0000` (0.00%) |
-| Mean End-to-End Latency | `7.423 ms` |
-| P50 Latency | `7.284 ms` |
-| P95 Latency | `8.380 ms` |
-| Max Latency | `9.457 ms` |
+| Samples Evaluated | `500` (`250` phishing / `250` benign) |
+| Accuracy | `0.8800` (88.00%) |
+| Precision | `0.9847` |
+| Recall | `0.7720` (77.20%) |
+| F1-Score | `0.8655` |
+| ROC-AUC | `0.9474` |
+| False Positive Rate (FPR) | `0.0120` (1.20%) |
+| Mean Stage 1 Latency | `15.680 ms` |
+| P50 Latency | `14.738 ms` |
+| P95 Latency | `20.980 ms` |
+| Max Latency | `46.107 ms` |
 
-## (b) Attack Category Breakdown
+### Indian Portal Benign Specificity / FPR (Held-Out Login & Portal URLs)
+
+| Metric | Value |
+| :--- | :--- |
+| Indian Portals Tested | `40` |
+| Safely Allowed | `40/40` |
+| Falsely Flagged | `0/40` |
+| Indian Portal Benign Specificity | `1.0000` (100.00%) |
+| Indian Portal FPR | `0.0000` (0.00%) |
+
+### Real-World Source Breakdown
+
+| Source | Samples | Correctly Classified | Detection / Specificity Rate |
+| :--- | :---: | :---: | :---: |
+| OpenPhish Unseen Phishing | 62 | 39 | `62.90%` |
+| Phishing.Database Unseen Phishing | 188 | 154 | `81.91%` |
+| Tranco Unseen Benign | 210 | 207 | `98.57%` |
+| Indian Bank/Gov/UPI Portals (Benign) | 40 | 40 | `100.00%` |
+
+## (a) Synthetic DOM/UPI Quishing Baseline — Stage 1 ML Benchmark Metrics & Latency (100 Unseen Synthetic Samples)
+
+| Metric | Value |
+| :--- | :--- |
+| Accuracy | `0.9800` (98.00%) |
+| Precision | `0.9615` |
+| Recall | `1.0000` (100.00%) |
+| F1-Score | `0.9804` |
+| ROC-AUC | `1.0000` |
+| False Positive Rate (FPR) | `0.0400` (4.00%) |
+| Mean End-to-End Latency | `17.334 ms` |
+| P50 Latency | `15.208 ms` |
+| P95 Latency | `25.097 ms` |
+| Max Latency | `77.927 ms` |
+
+## (b) Attack Category Breakdown (Synthetic DOM/UPI Quishing Baseline)
 
 | Category | Samples | Correctly Classified | Detection / Specificity Rate |
 | :--- | :---: | :---: | :---: |
 | Standard Phishing | 35 | 35 | `100.00%` |
 | UPI Quishing Traps | 15 | 15 | `100.00%` |
-| Legitimate Sites (Specificity) | 50 | 50 | `100.00%` |
+| Legitimate Sites (Specificity) | 50 | 48 | `96.00%` |
 
 ## (c) Sanitizer Prompt-Injection & PII Resilience (16/16 Passed)
 
@@ -48,8 +83,8 @@
 
 | Field | Value |
 | :--- | :--- |
-| Version | `v1` |
-| SHA-256 | `58c8614d8cdb6b88e5773722d0ca866eb59cc0b0b72172c06e4106f470be07c3` |
+| Version | `v2` |
+| SHA-256 | `58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7` |
 | scikit-learn Version | `1.9.1` |
 | Python Version (Trained) | `3.14.7` |
 | Features | `18` |

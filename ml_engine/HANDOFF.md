@@ -60,29 +60,52 @@ print("Sanitized payload:", sanitized)
 
 ## 2. Runtime & Version Alignment Note (Python 3.11 Docker vs. Local Training)
 
-Current active **v1 Synthetic Baseline** metadata (`ml_engine/models/metadata.json`):
+Current active **v2 Hybrid (Real-World Threat Feeds + Synthetic DOM/UPI Quishing)** metadata (`ml_engine/models/metadata.json`):
 
-- `version`: `v1`
+- `version`: `v2` (previous `v1` baseline preserved at `ml_engine/models/archive/model_v1.pkl`)
 - `python_version`: `3.14.7`
 - `sklearn_version`: `1.9.1`
 - `joblib_version`: `1.6.0`
-- `sha256`: `58c8614d8cdb6b88e5773722d0ca866eb59cc0b0b72172c06e4106f470be07c3`
+- `sha256`: `58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7`
+- `dataset_size`: `13,500` (`9,500` real URLs + `4,000` synthetic DOM/UPI Quishing samples across `9,267` unique registered domains)
 
 `scripts/ml_interface.py`, `scripts/feature_extraction.py`, and `scripts/sanitizer.py` use strictly **Python 3.11+ compatible syntax** (`pyproject.toml` enforces `target-version = "py311"` in `ruff` and `python_version = "3.11"` in `mypy`).
 
-Because `joblib`/`pickle` serialized `scikit-learn` models must match the `scikit-learn` version inside Member 1's Python 3.11 Docker container, regenerate `model.pkl` cleanly inside the locked backend environment with:
+Because `joblib`/`pickle` serialized `scikit-learn` models must match the `scikit-learn` version inside Member 1's Python 3.11 Docker container, regenerate `v2` cleanly inside the locked backend environment with:
 
 ```bash
-python -m scripts.train_model
+python -m scripts.fetch_real_datasets
+python -m scripts.dataset_builder --external-csv data/external/real_urls_train.csv --exclude-csv data/external/benchmark_real_500.csv
+python -m scripts.train_model --version v2
+python -m scripts.benchmark
 ```
 
-*(Run `python -m scripts.dataset_builder` first if `data/dataset.csv` is not mounted; once a real 10k+ PhishTank/Kaggle dataset is supplied, merge it via `python -m scripts.dataset_builder --external-csv <path>` and re-run `python -m scripts.train_model` + `python -m scripts.benchmark`.)*
+*(Note: `data/external/` is gitignored via `ml_engine/.gitignore` so raw live threat URLs are never committed. Running `fetch_real_datasets` downloads only public feed lists and Tranco Top-1M — never opening phishing links — and automatically falls back to `Phishing.Database` when legacy anonymous URLhaus endpoints return `HTTP 410 Gone`.)*
 
 ---
 
-## 3. Baseline Benchmark Scope Note (`benchmark_100.csv`) & Adversarial Evasion Hardening
+## 3. Dataset Provenance, 5-Fold Domain-Grouped CV & Benchmark Summary
 
-The current `ml_engine/reports/benchmark_results.md` metrics represent the **v1 Synthetic Baseline** over 100 unseen synthetic fixtures (`benchmark_100.csv`) and **16/16** adversarial sanitizer checks prior to merging an external 10k+ real-world URL dataset via `--external-csv`.
+### Dataset Provenance & Zero-Leakage Controls
+- **Real Threat & Benign Sources (`9,500` train rows / `500` domain-disjoint holdout rows):**
+  - **OpenPhish Community Feed** (`https://openphish.com/feed.txt`): `237` train / `62` holdout phishing URLs.
+  - **Phishing.Database Active Feed** (`phishing_database`, public fallback for URLhaus `410 Gone`): `4,513` train / `188` holdout phishing URLs (host-stratified for domain diversity).
+  - **Tranco Top-1M** (`https://tranco-list.eu/top-1m.csv.zip`): `4,750` train / `210` holdout benign URLs with `40%` root / `60%` realistic path balancing (`/login`, `/account/signin`, `/portal/help`, `/checkout/pay`, etc.) and ~`12%` multi-part TLDs (`.co.in`, `.gov.in`, `.ac.in`, `.co.uk`, etc.).
+  - **Held-Out Indian Portals (`40` domains):** Real Indian bank/gov/UPI portals (`sbi.co.in`, `onlinesbi.sbi`, `hdfcbank.com`, `icicibank.com`, `axisbank.com`, `npci.org.in`, `uidai.gov.in`, `incometax.gov.in`, `irctc.co.in`, `razorpay.com`, `paytm.com`, `phonepe.com`, `flipkart.com`, `amazon.in`, `makautexam.net`, etc.) strictly excluded from both Tranco sampling and synthetic training via `--exclude-csv`.
+- **Synthetic DOM / UPI Quishing Baseline (`4,000` rows):** `900` benign general, `1,100` benign auth portals, `1,560` synthetic phishing, `440` Indian UPI Quishing traps.
+- **Zero Domain Overlap:** Both `real_urls_train.csv` vs. `benchmark_real_500.csv` and all 80/20 splits enforce `domain_overlap_count = 0` via registered-domain grouping.
+
+### 5-Fold Domain-Grouped Cross-Validation & Real-World Holdout (`model_v2.pkl`)
+- **5-Fold `StratifiedGroupKFold` CV (`13,500` rows):** Accuracy `0.9279 +/- 0.0077`, F1 `0.9245`, ROC-AUC `0.9773`, FPR `0.0277`.
+- **Domain-Disjoint 80/20 Holdout (`2,700` test rows):** Accuracy `0.9244`, Precision `0.9751`, Recall `0.8711`, F1 `0.9202`, ROC-AUC `0.9777`, FPR `0.0222`.
+- **Real-World Holdout (`data/external/benchmark_real_500.csv`, 500 unseen URLs):**
+  - Overall: Accuracy `0.8800` (`88.00%`), Precision `0.9847`, Recall `0.7720`, F1 `0.8655`, ROC-AUC `0.9474`, FPR `0.0120` (`1.20%`)
+  - **Indian Bank/Gov/UPI Portals (`40` `/login` & `/portal` URLs):** **`40/40` (`100.00%` Specificity | `0.0000` FPR)**
+  - Tranco Unseen Benign: `207/210` (`98.57%`)
+  - Stage 1 Latency: mean `15.680 ms`, P50 `14.738 ms`, **P95 `20.980 ms`** (`<50ms` target)
+- **Synthetic DOM/UPI Quishing Baseline (`data/benchmark_100.csv`, 100 unseen samples):**
+  - Accuracy `0.9800` (`98.00%`), Recall `1.0000` (`35/35` Standard Phishing + `15/15` UPI Quishing Traps), Legitimate Sites `48/50` (`96.00%`), ROC-AUC `1.0000`, FPR `0.0400`, **P95 latency `25.097 ms`**.
+- **Sanitizer Adversarial Resilience:** **`16/16` (`100%`)** passed (`ml_engine/reports/benchmark_results.md`).
 
 ### Adversarial Hardening Guarantees
 - **Sanitizer (`scripts/sanitizer.py`):** Strips zero-width and bidirectional Unicode controls (`strip_invisible_unicode`), stealth tags (`<template>`, `<noscript>`, `<svg>`, `<iframe>`, `<input type="hidden">`), transparent/alpha-0 colors (`color: transparent`, `rgba(..., 0)`, `hsla(..., 0)`), matching foreground/background colors, off-screen `position: absolute`/`fixed` offsets, zero-size clipping (`clip-path: inset(100%)`, `clip: rect(0, 0, 0, 0)`, `transform: scale(0)`, `overflow: hidden` + zero dimension), redacts `cvv`/`upi pin`/`mpin` secrets, and scrubs sensitive query parameters from `form_actions`.
@@ -165,12 +188,28 @@ python -m scripts.feedback_manager status --db data/phishlens_mock.db
 # 4. Demonstrate human review (approve genuine reports, reject the 2 poisoning attempts)
 python -m scripts.feedback_manager review --db data/phishlens_mock.db
 
-# 5. Run gated retraining (exports v2 only if Recall/F1 gate passes; marks rows consumed)
+# 5. Run gated retraining (promotes candidate version only if Recall/F1 gate passes; marks rows consumed)
 python -m scripts.feedback_manager retrain --db data/phishlens_mock.db
 
-# 6. Demonstrate instant rollback back to v1 (preserves production v1 checksum)
+# 6. Demonstrate instant rollback back to v1 or v2
 python -m scripts.feedback_manager rollback --version v1
+python -m scripts.feedback_manager rollback --version v2
 
-# 7. Run the 100-sample Stage 1 + Sanitizer benchmark & show reports
+# 7. Run Stage 1 Synthetic + Real-World Holdout + Sanitizer benchmark & show reports
 python -m scripts.benchmark
+```
+
+---
+
+## 8. One-Command Solo Verification & Demo
+
+Run from `ml_engine/` inside `.venv` to prove every `ml_engine/` component end-to-end with zero backend or Chrome extension running (and zero mutation to production models or databases):
+
+```powershell
+# Automated 5-check PASS/FAIL scorecard (Bundle Health, Demo HTML + Edge Cases + UPI Quishing,
+# Adversarial Sanitizer, Fail-Closed Stress Test, and Isolated Stage 7 Retrain/Rollback)
+python -m scripts.verify_my_part
+
+# Interactive terminal loop to paste custom URLs, HTML snippets, or upi:// QR payloads
+python -m scripts.verify_my_part --interactive
 ```

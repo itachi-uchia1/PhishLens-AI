@@ -249,6 +249,24 @@ def extract_domain(url: str) -> str:
     return _normalize_domain(host)
 
 
+def extract_registered_domain(url_or_domain: str) -> str:
+    """Extract normalized registered (eTLD+1 heuristic) domain or IP literal."""
+    domain = extract_domain(url_or_domain)
+    if not domain:
+        return ""
+    if _is_ip_literal(domain):
+        return domain
+
+    labels = [part for part in domain.split(".") if part]
+    if not labels:
+        return ""
+    if len(labels) >= 3 and f"{labels[-2]}.{labels[-1]}" in _MULTI_PART_TLDS:
+        return ".".join(labels[-3:])
+    if len(labels) >= 2:
+        return ".".join(labels[-2:])
+    return labels[0]
+
+
 def _domain_labels_and_subdomains(domain: str) -> tuple[str, int]:
     """Return (main_domain_label, subdomain_count) for a normalized domain."""
     if not domain:

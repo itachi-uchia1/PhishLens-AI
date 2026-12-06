@@ -33,9 +33,19 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import (
+    GroupShuffleSplit,
+    StratifiedGroupKFold,
+    StratifiedKFold,
+    train_test_split,
+)
 
-from scripts.feature_extraction import FEATURE_NAMES, extract_feature_vector
+from scripts.feature_extraction import (
+    FEATURE_NAMES,
+    extract_domain,
+    extract_feature_vector,
+    extract_registered_domain,
+)
 
 _ML_ENGINE_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_DATA_PATH = _ML_ENGINE_ROOT / "data" / "dataset.csv"
@@ -98,6 +108,31 @@ def _safe_int(raw_val: Any, default: int = 0) -> int:
         return max(0, int(float(raw_val)))
     except (TypeError, ValueError):
         return default
+
+
+def parse_version_number(version: int | str | None) -> int | None:
+    """Parse integer or 'vN' version tag into a positive integer version number."""
+    if version is None:
+        return None
+    if isinstance(version, bool):
+        msg = f"Invalid model version type: {version!r}"
+        raise TypeError(msg)
+    if isinstance(version, int):
+        if version < 1:
+            msg = f"Model version must be >= 1, got {version}"
+            raise ValueError(msg)
+        return version
+    text = str(version).strip().lower()
+    if text.startswith("v"):
+        text = text[1:].strip()
+    if not text.isdigit():
+        msg = f"Invalid model version string: {version!r}. Expected e.g. 'v2' or '2'."
+        raise ValueError(msg)
+    parsed = int(text)
+    if parsed < 1:
+        msg = f"Model version must be >= 1, got {version!r}"
+        raise ValueError(msg)
+    return parsed
 
 
 def _next_version_number(archive_dir: Path, explicit_version: int | None) -> int:
@@ -233,45 +268,213 @@ def _append_version_tracking(
         writer.writerow({col: row_data[col] for col in _TRACKING_COLUMNS})
 
 
-def evaluate_candidate_model(
-    data_path: Path = _DEFAULT_DATA_PATH,
-    seed: int = 42,
-) -> dict[str, Any]:
-    """Train a candidate Random Forest on an 80/20 split and return metrics without writing."""
-    df = pd.read_csv(data_path)
-    x_mat, y_vec = build_feature_matrix(df)
+def extract_domain_groups(df: pd.DataFrame) -> np.ndarray:
+    """Return non-empty registered-domain group identifiers for domain-disjoint CV/splits."""
+    has_group_col = "domain_group" in df.columns
+    groups: list[str] = []
+    for idx, (_, row) in enumerate(df.iterrows()):
+        raw_group = ""
+        if has_group_col and not pd.isna(row.get("domain_group")):
+            raw_group = str(row["domain_group"]).strip().lower()
+        if raw_group:
+            groups.append(raw_group)
+            continue
+        url = "" if pd.isna(row.get("url")) else str(row["url"])
+        reg = extract_registered_domain(url) or extract_domain(url)
+        groups.append(reg if reg else f"row_{idx}")
+    return np.asarray(groups, dtype=object)
 
-    x_train, x_test, y_train, y_test = train_test_split(
-        x_mat,
-        y_vec,
-        test_size=0.20,
-        stratify=y_vec,
-        random_state=seed,
-    )
 
-    model = RandomForestClassifier(
-        n_estimators=200,
-        max_depth=16,
+def _build_random_forest(seed: int = 42) -> RandomForestClassifier:
+    """Build Stage 1 Random Forest classifier with reproducible hyperparameters."""
+    return RandomForestClassifier(
+        n_estimators=100,
+        max_depth=14,
         min_samples_leaf=2,
         class_weight="balanced",
         random_state=seed,
         n_jobs=-1,
     )
+
+
+def _compute_dataset_breakdown(df: pd.DataFrame, groups: np.ndarray) -> dict[str, Any]:
+    """Compute real vs. synthetic vs. feedback dataset provenance counts."""
+    source_counts: dict[str, int] = {}
+    real_count = 0
+    synthetic_count = 0
+    human_feedback_count = 0
+    other_count = 0
+
+    if "source" in df.columns:
+        raw_sources = df["source"].fillna("unknown").astype(str)
+    else:
+        raw_sources = pd.Series(["unknown"] * len(df))
+
+    for src in raw_sources:
+        cleaned = src.strip() or "unknown"
+        source_counts[cleaned] = source_counts.get(cleaned, 0) + 1
+        if cleaned in {
+            "openphish",
+            "urlhaus",
+            "phishing_database",
+            "phishunt",
+            "tranco",
+            "external_csv",
+        }:
+            real_count += 1
+        elif cleaned.startswith("synthetic_"):
+            synthetic_count += 1
+        elif cleaned == "human_feedback":
+            human_feedback_count += 1
+        else:
+            other_count += 1
+
+    return {
+        "real_count": real_count,
+        "synthetic_count": synthetic_count,
+        "human_feedback_count": human_feedback_count,
+        "other_count": other_count,
+        "unique_domain_groups": len(np.unique(groups)) if len(groups) > 0 else 0,
+        "source_counts": dict(sorted(source_counts.items())),
+    }
+
+
+def _compute_binary_metrics(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    y_prob: np.ndarray,
+) -> dict[str, Any]:
+    """Compute core binary classification metrics including ROC-AUC and FPR."""
+    accuracy = float(accuracy_score(y_true, y_pred))
+    precision = float(precision_score(y_true, y_pred, zero_division=0))
+    recall = float(recall_score(y_true, y_pred, zero_division=0))
+    f1 = float(f1_score(y_true, y_pred, zero_division=0))
+    roc_auc = float(roc_auc_score(y_true, y_prob)) if len(np.unique(y_true)) == 2 else 0.0
+    cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
+    tn, fp, _fn, _tp = (int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1]))
+    fpr = float(fp / (fp + tn)) if (fp + tn) > 0 else 0.0
+    return {
+        "accuracy": accuracy,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
+        "roc_auc": roc_auc,
+        "fpr": fpr,
+        "confusion_matrix": cm,
+    }
+
+
+def _run_stratified_group_cv(
+    x_mat: np.ndarray,
+    y_vec: np.ndarray,
+    groups: np.ndarray,
+    seed: int = 42,
+    n_splits: int = 5,
+) -> dict[str, Any]:
+    """Run domain-grouped stratified K-fold CV and aggregate mean/std validation metrics."""
+    unique_groups = len(np.unique(groups))
+    class_counts = np.bincount(y_vec, minlength=2)
+    min_class_count = int(min(class_counts[0], class_counts[1]))
+
+    if unique_groups >= n_splits and min_class_count >= n_splits:
+        splitter: Any = StratifiedGroupKFold(n_splits=n_splits)
+        split_iter = list(splitter.split(x_mat, y_vec, groups=groups))
+    else:
+        fallback_splits = max(2, min(n_splits, min_class_count))
+        splitter = StratifiedKFold(n_splits=fallback_splits, shuffle=True, random_state=seed)
+        split_iter = list(splitter.split(x_mat, y_vec))
+
+    accs: list[float] = []
+    f1s: list[float] = []
+    aucs: list[float] = []
+    fprs: list[float] = []
+
+    for fold_train_idx, fold_val_idx in split_iter:
+        if len(np.unique(y_vec[fold_train_idx])) < 2 or len(np.unique(y_vec[fold_val_idx])) < 2:
+            continue
+        fold_model = _build_random_forest(seed)
+        fold_model.fit(x_mat[fold_train_idx], y_vec[fold_train_idx])
+        y_pred = fold_model.predict(x_mat[fold_val_idx])
+        y_prob = fold_model.predict_proba(x_mat[fold_val_idx])[:, 1]
+        metrics = _compute_binary_metrics(y_vec[fold_val_idx], y_pred, y_prob)
+        accs.append(float(metrics["accuracy"]))
+        f1s.append(float(metrics["f1"]))
+        aucs.append(float(metrics["roc_auc"]))
+        fprs.append(float(metrics["fpr"]))
+
+    return {
+        "cv_folds": len(accs),
+        "cv_accuracy_mean": round(float(np.mean(accs)), 6) if accs else 0.0,
+        "cv_accuracy_std": round(float(np.std(accs)), 6) if accs else 0.0,
+        "cv_f1_mean": round(float(np.mean(f1s)), 6) if f1s else 0.0,
+        "cv_roc_auc_mean": round(float(np.mean(aucs)), 6) if aucs else 0.0,
+        "cv_fpr_mean": round(float(np.mean(fprs)), 6) if fprs else 0.0,
+    }
+
+
+def _split_domain_disjoint(
+    x_mat: np.ndarray,
+    y_vec: np.ndarray,
+    groups: np.ndarray,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, str]:
+    """Create a domain-disjoint 80/20 split using StratifiedGroupKFold with GroupShuffle fallback."""
+    n_samples = len(y_vec)
+    unique_groups = len(np.unique(groups))
+
+    if unique_groups >= 5:
+        sgkf = StratifiedGroupKFold(n_splits=5)
+        for train_idx, test_idx in sgkf.split(x_mat, y_vec, groups=groups):
+            if len(np.unique(y_vec[train_idx])) == 2 and len(np.unique(y_vec[test_idx])) == 2:
+                return train_idx, test_idx, "stratified_group_kfold"
+
+    if unique_groups >= 2:
+        gss = GroupShuffleSplit(n_splits=5, test_size=0.20, random_state=seed)
+        for train_idx, test_idx in gss.split(x_mat, y_vec, groups=groups):
+            if len(np.unique(y_vec[train_idx])) == 2 and len(np.unique(y_vec[test_idx])) == 2:
+                return train_idx, test_idx, "group_shuffle_split"
+
+    indices = np.arange(n_samples)
+    train_idx, test_idx = train_test_split(
+        indices,
+        test_size=0.20,
+        stratify=y_vec,
+        random_state=seed,
+    )
+    return train_idx, test_idx, "stratified_train_test_split_fallback"
+
+
+def evaluate_candidate_model(
+    data_path: Path = _DEFAULT_DATA_PATH,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Train a candidate Random Forest on a domain-disjoint 80/20 split plus 5-fold group CV."""
+    df = pd.read_csv(data_path)
+    x_mat, y_vec = build_feature_matrix(df)
+    groups = extract_domain_groups(df)
+    dataset_breakdown = _compute_dataset_breakdown(df, groups)
+    cv_metrics = _run_stratified_group_cv(x_mat, y_vec, groups, seed=seed, n_splits=5)
+
+    train_idx, test_idx, split_strategy = _split_domain_disjoint(
+        x_mat, y_vec, groups, seed=seed
+    )
+    domain_overlap_count = (
+        len(set(groups[train_idx]) & set(groups[test_idx]))
+        if split_strategy != "stratified_train_test_split_fallback"
+        else 0
+    )
+
+    x_train, x_test = x_mat[train_idx], x_mat[test_idx]
+    y_train, y_test = y_vec[train_idx], y_vec[test_idx]
+
+    model = _build_random_forest(seed)
     model.fit(x_train, y_train)
     # Disable parallel joblib dispatch after training so single-row inference stays <5ms.
     model.n_jobs = 1
 
     y_pred = model.predict(x_test)
     y_prob = model.predict_proba(x_test)[:, 1]
-
-    accuracy = float(accuracy_score(y_test, y_pred))
-    precision = float(precision_score(y_test, y_pred, zero_division=0))
-    recall = float(recall_score(y_test, y_pred, zero_division=0))
-    f1 = float(f1_score(y_test, y_pred, zero_division=0))
-    roc_auc = float(roc_auc_score(y_test, y_prob))
-    cm = confusion_matrix(y_test, y_pred, labels=[0, 1])
-    tn, fp, _fn, _tp = (int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1]))
-    fpr = float(fp / (fp + tn)) if (fp + tn) > 0 else 0.0
+    holdout_metrics = _compute_binary_metrics(y_test, y_pred, y_prob)
     importances = np.asarray(model.feature_importances_, dtype=np.float64)
 
     return {
@@ -279,14 +482,18 @@ def evaluate_candidate_model(
         "dataset_size": len(df),
         "train_size": len(y_train),
         "test_size": len(y_test),
-        "accuracy": accuracy,
-        "precision": precision,
-        "recall": recall,
-        "f1": f1,
-        "roc_auc": roc_auc,
-        "false_positive_rate": fpr,
-        "confusion_matrix": cm,
+        "accuracy": float(holdout_metrics["accuracy"]),
+        "precision": float(holdout_metrics["precision"]),
+        "recall": float(holdout_metrics["recall"]),
+        "f1": float(holdout_metrics["f1"]),
+        "roc_auc": float(holdout_metrics["roc_auc"]),
+        "false_positive_rate": float(holdout_metrics["fpr"]),
+        "confusion_matrix": holdout_metrics["confusion_matrix"],
         "importances": importances,
+        "split_strategy": split_strategy,
+        "domain_overlap_count": domain_overlap_count,
+        "cv_metrics": cv_metrics,
+        "dataset_breakdown": dataset_breakdown,
     }
 
 
@@ -294,7 +501,7 @@ def export_model_bundle(
     candidate: dict[str, Any],
     models_dir: Path = _DEFAULT_MODELS_DIR,
     reports_dir: Path = _DEFAULT_REPORTS_DIR,
-    version: int | None = None,
+    version: int | str | None = None,
     extra_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Export an evaluated candidate model bundle, charts, and version history row."""
@@ -303,7 +510,8 @@ def export_model_bundle(
     archive_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
 
-    version_num = _next_version_number(archive_dir, version)
+    parsed_version = parse_version_number(version)
+    version_num = _next_version_number(archive_dir, parsed_version)
     version_tag = f"v{version_num}"
     trained_at = datetime.now(UTC).isoformat()
 
@@ -346,7 +554,15 @@ def export_model_bundle(
         "f1": round(f1, 6),
         "roc_auc": round(roc_auc, 6),
         "false_positive_rate": round(fpr, 6),
+        "split_strategy": str(candidate.get("split_strategy", "stratified_group_kfold")),
+        "domain_overlap_count": int(candidate.get("domain_overlap_count", 0)),
     }
+    cv_metrics = candidate.get("cv_metrics")
+    if isinstance(cv_metrics, dict):
+        metadata.update(cv_metrics)
+    dataset_breakdown = candidate.get("dataset_breakdown")
+    if isinstance(dataset_breakdown, dict):
+        metadata["dataset_breakdown"] = dataset_breakdown
     if extra_metadata:
         metadata.update(extra_metadata)
 
@@ -393,7 +609,7 @@ def train_and_export(
     data_path: Path = _DEFAULT_DATA_PATH,
     models_dir: Path = _DEFAULT_MODELS_DIR,
     reports_dir: Path = _DEFAULT_REPORTS_DIR,
-    version: int | None = None,
+    version: int | str | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Train Stage 1 Random Forest, evaluate on 20% holdout, and export bundle."""
@@ -429,9 +645,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--version",
-        type=int,
+        type=str,
         default=None,
-        help="Optional integer version override (auto-increments if omitted)",
+        help="Optional version override such as '2' or 'v2' (auto-increments if omitted)",
     )
     parser.add_argument(
         "--seed",
@@ -452,14 +668,31 @@ def main() -> None:
     print(f"Model Bundle Exported: {meta['version']} | sha256={meta['sha256']}")
     print(
         f"Dataset: total={meta['dataset_size']} | "
-        f"train={meta['train_size']} | test={meta['test_size']}"
+        f"train={meta['train_size']} | test={meta['test_size']} | "
+        f"split={meta.get('split_strategy', 'unknown')}"
     )
+    breakdown = meta.get("dataset_breakdown")
+    if isinstance(breakdown, dict):
+        print(
+            f"Provenance: real={breakdown.get('real_count', 0)} | "
+            f"synthetic={breakdown.get('synthetic_count', 0)} | "
+            f"human_feedback={breakdown.get('human_feedback_count', 0)} | "
+            f"unique_domains={breakdown.get('unique_domain_groups', 0)}"
+        )
     print(f"Accuracy:  {meta['accuracy']:.4f}")
     print(f"Precision: {meta['precision']:.4f}")
     print(f"Recall:    {meta['recall']:.4f}")
     print(f"F1-Score:  {meta['f1']:.4f}")
     print(f"ROC-AUC:   {meta['roc_auc']:.4f}")
     print(f"FPR:       {meta['false_positive_rate']:.4f}")
+    if "cv_accuracy_mean" in meta:
+        print(
+            f"5-Fold Domain-Grouped CV: "
+            f"Acc={meta['cv_accuracy_mean']:.4f}+/-{meta['cv_accuracy_std']:.4f} | "
+            f"F1={meta['cv_f1_mean']:.4f} | "
+            f"ROC-AUC={meta['cv_roc_auc_mean']:.4f} | "
+            f"FPR={meta['cv_fpr_mean']:.4f}"
+        )
     print("Top 5 Features:")
     for feat_name, score in result["top_features"]:
         print(f"  - {feat_name}: {score:.4f}")

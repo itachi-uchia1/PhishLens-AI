@@ -23,6 +23,7 @@ from typing import Any
 import pandas as pd
 
 from scripts.dataset_builder import DATASET_COLUMNS
+from scripts.feature_extraction import extract_domain, extract_registered_domain
 from scripts.train_model import evaluate_candidate_model, export_model_bundle
 
 _ML_ENGINE_ROOT = Path(__file__).resolve().parents[1]
@@ -416,9 +417,10 @@ def _recover_dataset_rows(conn: sqlite3.Connection) -> tuple[list[int], list[dic
         redirect_count = _coerce_non_neg_int(redirect_raw)
         whois_age_days = _coerce_non_neg_int(whois_raw)
 
+        clean_url = str(row["url"]).strip()
         recovered.append(
             {
-                "url": str(row["url"]).strip(),
+                "url": clean_url,
                 "dom_text": dom_text,
                 "form_actions_json": json.dumps(form_actions),
                 "qr_data_json": json.dumps(qr_data) if qr_data is not None else "",
@@ -426,6 +428,7 @@ def _recover_dataset_rows(conn: sqlite3.Connection) -> tuple[list[int], list[dic
                 "whois_age_days": whois_age_days,
                 "label": int(row["resolved_label"]),
                 "source": "human_feedback",
+                "domain_group": extract_registered_domain(clean_url) or extract_domain(clean_url),
             }
         )
     return feedback_ids, recovered
@@ -438,6 +441,11 @@ def _merge_feedback_into_dataset(
     """Merge human_feedback rows into dataset DataFrame, updating duplicate URLs cleanly."""
     if dataset_path.exists():
         base_df = pd.read_csv(dataset_path)
+        if "domain_group" not in base_df.columns:
+            base_df["domain_group"] = [
+                extract_registered_domain(str(u)) or extract_domain(str(u))
+                for u in base_df["url"]
+            ]
     else:
         base_df = pd.DataFrame(columns=DATASET_COLUMNS)
 
