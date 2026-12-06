@@ -15,12 +15,15 @@
   window.__PHISHLENS_CONTENT_INITIALIZED__ = true;
 
   const SHIELD_HOST_ID = "phishlens-shield-host";
+  const WARNING_BANNER_ID = "phishlens-suspicious-banner";
   const OVERRIDE_PILL_ID = "phishlens-override-pill";
   const LOCK_ATTR = "data-phishlens-locked";
 
-  const SENSITIVE_FIELD_RE = /\b(pin|otp|passcode|cvv|cvc|ssn|secret|one-time-code|security[_ -]?code|card[_ -]?number)\b/i;
+  const SENSITIVE_FIELD_RE = /\b(pin|otp|passcode|cvv|cvc|ssn|secret|one\s*time\s*code|security\s*code|card\s*number)\b/i;
   const SUBMIT_TEXT_RE = /\b(submit|verify|confirm|unlock|continue|sign\s*in|log\s*in|authorize|proceed)\b/i;
   const QR_HINT_RE = /\b(qr|qrcode|barcode|scan|auth)\b/i;
+  const UPI_TEXT_RE = /(?:upi:\/\/pay|\b(?:upi\s*id|vpa|virtual\s*payment\s*address|enter\s*upi|pay\s*via\s*upi)\b)/i;
+  const UPI_FIELD_RE = /\b(upi|vpa|payee)\b/i;
   const URGENCY_TERMS = [
     "urgent",
     "suspended",
@@ -35,12 +38,21 @@
     "confirm identity",
     "security alert",
     "account closure",
+    "kyc",
+    "upi",
+    "refund",
+    "cashback",
+    "reward",
+    "bonus",
+    "action required",
+    "unusual activity",
   ];
 
   const state = {
     locked: false,
     lockingInProgress: false,
     overriddenForUrl: null,
+    dismissedWarningForUrl: null,
     lastAssessment: null,
     observer: null,
   };
@@ -73,10 +85,32 @@
   }
 
   function isInsidePhishLensUi(node) {
-    if (!node || !(node instanceof Element)) {
-      return false;
+    let cur = node;
+    while (cur) {
+      if (cur instanceof Element) {
+        if (
+          cur.id === SHIELD_HOST_ID ||
+          cur.id === WARNING_BANNER_ID ||
+          cur.id === OVERRIDE_PILL_ID ||
+          cur.closest?.(`#${SHIELD_HOST_ID}, #${WARNING_BANNER_ID}, #${OVERRIDE_PILL_ID}`)
+        ) {
+          return true;
+        }
+      }
+      const root = cur.getRootNode?.();
+      if (root && typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot && root.host) {
+        cur = root.host;
+      } else {
+        break;
+      }
     }
-    return node.id === SHIELD_HOST_ID || node.id === OVERRIDE_PILL_ID;
+    return false;
+  }
+
+  function normalizeFieldDescriptor(raw) {
+    return String(raw || "")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ");
   }
 
   function isSensitivePinOrPasswordInput(input) {
@@ -96,15 +130,17 @@
     ) {
       return false;
     }
-    const descriptor = [
-      input.name,
-      input.id,
-      input.placeholder,
-      input.getAttribute("autocomplete"),
-      input.getAttribute("aria-label"),
-    ]
-      .filter(Boolean)
-      .join(" ");
+    const descriptor = normalizeFieldDescriptor(
+      [
+        input.name,
+        input.id,
+        input.placeholder,
+        input.getAttribute("autocomplete"),
+        input.getAttribute("aria-label"),
+      ]
+        .filter(Boolean)
+        .join(" ")
+    );
 
     if (SENSITIVE_FIELD_RE.test(descriptor)) {
       return true;
@@ -124,13 +160,14 @@
     }
     if (el instanceof HTMLButtonElement) {
       const t = (el.getAttribute("type") || "").toLowerCase();
+      const ownerForm = el.form || el.closest("form");
       if (t === "submit") {
         return true;
       }
-      if (!t && el.closest("form")) {
+      if (!t && ownerForm) {
         return true;
       }
-      if (el.closest("form") && SUBMIT_TEXT_RE.test(el.textContent || "")) {
+      if (ownerForm && SUBMIT_TEXT_RE.test(el.textContent || "")) {
         return true;
       }
     }
@@ -250,26 +287,55 @@
     }
 
     const externalFormActions = [];
+    const seenExternalActions = new Set();
     const currentOrigin = window.location.origin;
-    for (const form of forms) {
-      const rawAction = (form.getAttribute("action") || "").trim();
+    const recordActionUrl = (rawAction) => {
+      const trimmed = (rawAction || "").trim();
       if (
-        !rawAction ||
-        rawAction.startsWith("#") ||
-        rawAction.toLowerCase().startsWith("javascript:")
+        !trimmed ||
+        trimmed.startsWith("#") ||
+        trimmed.toLowerCase().startsWith("javascript:")
       ) {
-        continue;
+        return;
       }
       try {
-        const resolved = new URL(rawAction, window.location.href);
+        const resolved = new URL(trimmed, window.location.href);
         if (
           resolved.origin !== currentOrigin &&
-          (resolved.protocol === "http:" || resolved.protocol === "https:")
+          (resolved.protocol === "http:" || resolved.protocol === "https:") &&
+          !seenExternalActions.has(resolved.href)
         ) {
+          seenExternalActions.add(resolved.href);
           externalFormActions.push(resolved.href);
         }
       } catch {
         // Ignore unparseable form action strings.
+      }
+    };
+
+    for (const form of forms) {
+      recordActionUrl(form.getAttribute("action"));
+    }
+    for (const actionEl of document.querySelectorAll("button[formaction], input[formaction]")) {
+      recordActionUrl(actionEl.getAttribute("formaction"));
+    }
+
+    let externalIframeCount = 0;
+    for (const frame of document.querySelectorAll("iframe[src]")) {
+      const rawSrc = (frame.getAttribute("src") || "").trim();
+      if (!rawSrc || rawSrc.startsWith("about:") || rawSrc.startsWith("javascript:")) {
+        continue;
+      }
+      try {
+        const resolved = new URL(rawSrc, window.location.href);
+        if (
+          resolved.origin !== currentOrigin &&
+          (resolved.protocol === "http:" || resolved.protocol === "https:")
+        ) {
+          externalIframeCount += 1;
+        }
+      } catch {
+        // Ignore unparseable iframe src.
       }
     }
 
@@ -280,17 +346,32 @@
     const combinedLower = `${document.title || ""} ${bodyText}`.toLowerCase();
     const matchedUrgency = URGENCY_TERMS.filter((term) => combinedLower.includes(term));
 
+    const upiLinks = Array.from(document.querySelectorAll('a[href^="upi://"], form[action^="upi://"]'))
+      .map((el) => el.getAttribute("href") || el.getAttribute("action") || "")
+      .filter(Boolean)
+      .slice(0, 5);
+    const hasUpiInput = inputs.some((input) =>
+      UPI_FIELD_RE.test(normalizeFieldDescriptor(`${input.name} ${input.id} ${input.placeholder}`))
+    );
+    const hasUpiForm = upiLinks.length > 0 || hasUpiInput || UPI_TEXT_RE.test(bodyText);
+
     return {
       url: window.location.href,
       title: document.title || "",
       features: {
         has_password_input: hasPassword,
+        has_password_field: hasPassword ? 1 : 0,
         has_pin_input: hasPin,
+        has_upi_form: hasUpiForm,
+        upi_links: upiLinks,
         sensitive_input_count: sensitiveCount,
         form_count: forms.length,
+        cross_origin_form_count: externalFormActions.length,
         submit_control_count: buttons.filter(isSubmitControl).length,
         external_form_actions: externalFormActions.slice(0, 5),
+        external_iframe_count: externalIframeCount,
         suspicious_keywords: matchedUrgency,
+        suspicious_keywords_count: matchedUrgency.length,
         urgency_score_hint: matchedUrgency.length,
         link_count: document.querySelectorAll("a[href]").length,
         hidden_input_count: hiddenCount,
@@ -403,11 +484,115 @@
     }
   }
 
+  function removeSuspiciousBanner() {
+    const banner = document.getElementById(WARNING_BANNER_ID);
+    if (banner) {
+      banner.remove();
+    }
+  }
+
   function removeOverridePill() {
     const pill = document.getElementById(OVERRIDE_PILL_ID);
     if (pill) {
       pill.remove();
     }
+  }
+
+  function mountSuspiciousBanner(assessment) {
+    if (
+      document.getElementById(WARNING_BANNER_ID) ||
+      state.dismissedWarningForUrl === window.location.href
+    ) {
+      return;
+    }
+    const mountTarget = document.body || document.documentElement;
+    if (!mountTarget) {
+      return;
+    }
+    const host = document.createElement("div");
+    host.id = WARNING_BANNER_ID;
+    const shadow = host.attachShadow({ mode: "open" });
+
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { all: initial; }
+      .banner {
+        position: fixed;
+        top: 14px;
+        right: 14px;
+        z-index: 2147483645;
+        width: min(360px, calc(100vw - 28px));
+        padding: 12px 14px;
+        border-radius: 13px;
+        background: rgba(13, 18, 32, 0.96);
+        border: 1px solid rgba(245, 158, 11, 0.65);
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+        color: #F8FAFC;
+        font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        backdrop-filter: blur(10px);
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .badge {
+        font: 800 10.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        letter-spacing: 0.06em;
+        color: #FDE68A;
+      }
+      .close {
+        background: none;
+        border: none;
+        color: #94A3B8;
+        cursor: pointer;
+        font-size: 16px;
+        line-height: 1;
+        padding: 0 2px;
+      }
+      .msg {
+        margin: 0;
+        color: #E2E8F0;
+        font-size: 11.8px;
+      }
+    `;
+
+    const banner = document.createElement("div");
+    banner.className = "banner";
+    banner.setAttribute("role", "status");
+
+    const top = document.createElement("div");
+    top.className = "top";
+
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = `PHISHLENS CAUTION · ${assessment.risk_score ?? 40}/100`;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "close";
+    closeBtn.setAttribute("aria-label", "Dismiss warning");
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", (event) => {
+      if (!event.isTrusted) {
+        return;
+      }
+      state.dismissedWarningForUrl = window.location.href;
+      host.remove();
+    });
+
+    const msg = document.createElement("p");
+    msg.className = "msg";
+    msg.textContent =
+      assessment.summary ||
+      "Suspicious signals detected. Open the PhishLens AI toolbar popup to inspect flags.";
+
+    top.append(badge, closeBtn);
+    banner.append(top, msg);
+    shadow.append(style, banner);
+    mountTarget.appendChild(host);
   }
 
   function mountOverrideStatusPill() {
@@ -531,6 +716,7 @@
 
   function mountCriticalOverlay(assessment, lockedCount) {
     removeShieldOverlay();
+    removeSuspiciousBanner();
     removeOverridePill();
     const mountTarget = document.body || document.documentElement;
     if (!mountTarget) {
@@ -574,7 +760,7 @@
         padding: 24px;
         box-shadow: 0 28px 80px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(248, 113, 113, 0.2), 0 0 48px rgba(239, 68, 68, 0.24);
         box-sizing: border-box;
-        overflow: hidden;
+        overflow-x: hidden;
       }
       .card::before {
         content: "";
@@ -984,6 +1170,7 @@
     if (state.overriddenForUrl === window.location.href) {
       return;
     }
+    removeOverridePill();
 
     if (assessment.verdict === "critical") {
       const alreadyMounted = state.locked && Boolean(document.getElementById(SHIELD_HOST_ID));
@@ -993,20 +1180,35 @@
       if (!alreadyMounted) {
         mountCriticalOverlay(assessment, lockedCount);
       }
-    } else if (state.locked) {
-      state.locked = false;
-      stopMutationGuard();
-      unlockSensitiveControls();
-      removeShieldOverlay();
+    } else if (assessment.verdict === "suspicious") {
+      if (state.locked) {
+        state.locked = false;
+        stopMutationGuard();
+        unlockSensitiveControls();
+        removeShieldOverlay();
+      }
+      mountSuspiciousBanner(assessment);
+    } else {
+      removeSuspiciousBanner();
+      if (state.locked) {
+        state.locked = false;
+        stopMutationGuard();
+        unlockSensitiveControls();
+        removeShieldOverlay();
+      }
     }
   }
 
   function captureImgElementToDataUrl(img) {
-    const width = img.naturalWidth || img.width;
-    const height = img.naturalHeight || img.height;
-    if (!width || !height) {
+    const rawW = img.naturalWidth || img.width;
+    const rawH = img.naturalHeight || img.height;
+    if (!rawW || !rawH) {
       return { ok: false, error: "Selected image has not finished loading." };
     }
+    const maxEdge = 1600;
+    const scale = Math.max(rawW, rawH) > maxEdge ? maxEdge / Math.max(rawW, rawH) : 1;
+    const width = Math.max(1, Math.round(rawW * scale));
+    const height = Math.max(1, Math.round(rawH * scale));
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
@@ -1049,7 +1251,10 @@
   document.addEventListener("keydown", blockEnterKeySubmit, true);
 
   if (isExtensionAlive()) {
-    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (sender?.id && sender.id !== chrome.runtime.id) {
+        return false;
+      }
       if (!message || typeof message !== "object") {
         return false;
       }

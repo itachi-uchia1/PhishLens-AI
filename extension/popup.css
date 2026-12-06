@@ -689,17 +689,20 @@ body[data-verdict="critical"] .verdict-pill {
   border: 1px solid rgba(56, 189, 248, 0.28);
 }
 
-.qr-item-card[data-verdict="critical"] {
+.qr-item-card[data-verdict="critical"],
+.qr-result-card[data-verdict="critical"] {
   border-color: rgba(239, 68, 68, 0.5);
   background: rgba(127, 29, 29, 0.22);
 }
 
-.qr-item-card[data-verdict="suspicious"] {
+.qr-item-card[data-verdict="suspicious"],
+.qr-result-card[data-verdict="suspicious"] {
   border-color: rgba(245, 158, 11, 0.45);
   background: rgba(120, 53, 15, 0.18);
 }
 
-.qr-item-card[data-verdict="safe"] {
+.qr-item-card[data-verdict="safe"],
+.qr-result-card[data-verdict="safe"] {
   border-color: rgba(16, 185, 129, 0.4);
 }
 

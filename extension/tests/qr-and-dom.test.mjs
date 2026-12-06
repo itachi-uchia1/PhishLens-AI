@@ -14,7 +14,8 @@ const require = createRequire(import.meta.url);
 const jsQR = require("../vendor/jsQR.js");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const TEST_PAGES_DIR = path.resolve(__dirname, "..", "test-pages");
+const EXT_ROOT = path.resolve(__dirname, "..");
+const TEST_PAGES_DIR = path.resolve(EXT_ROOT, "test-pages");
 
 /**
  * Minimal RGBA/RGB/Grayscale PNG decoder using built-in node:zlib for zero-dep testing.
@@ -104,11 +105,12 @@ function decodePngToRgba(filePath) {
   return { width, height, data: rgba };
 }
 
-test("vendored jsQR decodes all 3 test-qr PNG fixtures accurately", () => {
+test("vendored jsQR decodes all 4 test-qr PNG fixtures accurately", () => {
   const expected = [
     ["qr-phish.png", "http://127.0.0.1:8000/test-scam.html"],
     ["qr-safe.png", "https://github.com/PhishLens-AI"],
     ["qr-text.png", "PHISHLENS-QR-OK: Verified Payload 2026"],
+    ["qr-upi.png", "upi://pay?pa=kycrefund@fakebank&pn=UrgentKYCRefund&am=4999&cu=INR"],
   ];
 
   for (const [filename, expectedText] of expected) {
@@ -129,6 +131,27 @@ test("test-scam.html and test-qr.html contain expected locking and QR img fixtur
   assert.ok(qrHtml.includes('src="qr-phish.png"'));
   assert.ok(qrHtml.includes('src="qr-safe.png"'));
   assert.ok(qrHtml.includes('src="qr-text.png"'));
+  assert.ok(qrHtml.includes('src="qr-upi.png"'));
+});
+
+test("content.js sensitive field matcher catches snake_case, kebab-case, and camelCase PIN/OTP names", () => {
+  const contentRaw = fs.readFileSync(path.join(EXT_ROOT, "content.js"), "utf8");
+  const reMatch = contentRaw.match(/const SENSITIVE_FIELD_RE = (\/.*?\/[a-z]*);/);
+  assert.ok(reMatch, "SENSITIVE_FIELD_RE missing in content.js");
+  const patternLiteral = reMatch[1];
+  const lastSlash = patternLiteral.lastIndexOf("/");
+  const regex = new RegExp(patternLiteral.slice(1, lastSlash), patternLiteral.slice(lastSlash + 1));
+
+  const normalize = (raw) =>
+    String(raw || "")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ");
+
+  for (const name of ["bank_pin", "bank-pin", "userPin", "otp_code", "otpCode", "cvv", "one-time-code"]) {
+    assert.equal(regex.test(normalize(name)), true, `Failed to match sensitive field name: ${name}`);
+  }
+  assert.equal(regex.test(normalize("opinion")), false);
+  assert.equal(regex.test(normalize("shipping_address")), false);
 });
 
 // What we have coded so far: Added qr-and-dom.test.mjs verifying pure-JS PNG QR decoding and test-scam/test-qr fixture structures.

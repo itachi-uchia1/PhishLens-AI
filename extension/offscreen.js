@@ -8,12 +8,35 @@
 
 const MAX_CANVAS_EDGE = 1600;
 const QUIET_ZONE_PX = 24;
+const IMAGE_LOAD_TIMEOUT_MS = 10000;
 
 function loadImage(dataUrl) {
   return new Promise((resolve, reject) => {
+    if (typeof dataUrl !== "string" || !/^data:image\//i.test(dataUrl.trim())) {
+      reject(new Error("Invalid non-image data URL."));
+      return;
+    }
     const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("Failed to load image into offscreen decoder."));
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      img.src = "";
+      reject(new Error("Timed out loading image into offscreen decoder."));
+    }, IMAGE_LOAD_TIMEOUT_MS);
+
+    img.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error("Failed to load image into offscreen decoder."));
+    };
     img.src = dataUrl;
   });
 }
@@ -96,7 +119,27 @@ async function decodeQrFromDataUrl(dataUrl) {
     }
   }
 
-  // Pass 3: Chromium BarcodeDetector fallback if supported on host OS.
+  // Pass 3: high-contrast grayscale threshold pass for faint/low-contrast screenshots.
+  imageData = drawPaddedAndExtract(canvas, ctx, img, 1);
+  const thresholded = new Uint8ClampedArray(imageData.data.length);
+  for (let i = 0; i < imageData.data.length; i += 4) {
+    const luma = 0.299 * imageData.data[i] + 0.587 * imageData.data[i + 1] + 0.114 * imageData.data[i + 2];
+    const bw = luma < 140 ? 0 : 255;
+    thresholded[i] = bw;
+    thresholded[i + 1] = bw;
+    thresholded[i + 2] = bw;
+    thresholded[i + 3] = 255;
+  }
+  decoded = await decodeWithJsQr({
+    data: thresholded,
+    width: imageData.width,
+    height: imageData.height,
+  });
+  if (decoded) {
+    return decoded;
+  }
+
+  // Pass 4: Chromium BarcodeDetector fallback if supported on host OS.
   decoded = await decodeWithNativeDetector(canvas);
   if (decoded) {
     return decoded;
@@ -105,7 +148,10 @@ async function decodeQrFromDataUrl(dataUrl) {
   return null;
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender?.id && sender.id !== chrome.runtime.id) {
+    return false;
+  }
   if (!message || message.target !== "offscreen" || message.type !== "PHISHLENS_DECODE_QR") {
     return false;
   }

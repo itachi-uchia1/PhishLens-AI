@@ -84,3 +84,43 @@
   - Result: 15/15 Node tests passed; live Chromium MV3 verified `test-safe.html`, `test-scam.html` (lock, checkbox gate, Override & Unlock + Re-Lock pill), `0` console errors on `google.com` and `github.com`, popup `CRITICAL (100)` + `Confirm Scam` / `False Alarm`, `test-qr.html` 3-QR sweep, and offscreen QR decode (`0` Service Worker exceptions).
 - **Next Step / Open Risks**:
   - Next: Restart any previously running `node extension/mocks/start-mocks.mjs` session and reload unpacked `extension/` in `chrome://extensions` to load the upgraded bundle.
+
+## Step 07 — Full 6-Pillar Audit, ML/UPI Alignment, Release Packaging & Final Verification
+- **Status**: `done`
+- **Timestamp (UTC)**: `2026-12-06T12:06:00Z`
+- **Checkpoint ID**: `ckpt-005`
+- **Goal**: Audit and complete all 6 extension pillars (`Manifest V3`, `Background/content scripts`, `Popup UI`, `URL/DOM/form extraction`, `QR scanner`, `Warning and defence interface`), align URL/DOM/UPI extraction with `ml_engine/` contracts, package & validate `dist/` release artifact, and verify end-to-end.
+- **Files Read / Modified**:
+  - Read: `ml_engine/AGENTS.md`, `ml_engine/scripts/feature_extraction.py`, `ml_engine/models/feature_names.json`, `extension/scripts/package_extension.py`
+  - Modified: `extension/lib/analyzer.js`, `extension/lib/heuristics.js`, `extension/background.js`, `extension/content.js`, `extension/popup.js`, `extension/test-pages/test-qr.html`, `extension/scripts/package_extension.py`, `extension/tests/config-and-manifest.test.mjs`, `extension/tests/heuristics-and-analyzer.test.mjs`, `extension/tests/qr-and-dom.test.mjs`, `extension/README.md`, `extension/docs/STEP_LOG.md`
+  - Created: `extension/test-pages/qr-upi.png`, refreshed `extension/dist/phishlens-ai-extension-v1.0.0.zip` + `.sha256`
+- **Decisions & Trade-offs**:
+  - Aligned `extractUrlFeatures`, `parseUpiPayload`, `has_upi_form`, `cross_origin_form_count`, `has_password_field`, and `SUSPICIOUS_KEYWORDS` with `ml_engine/scripts/feature_extraction.py`.
+  - Fixed substring matching in `UPI_LURE_RE` (avoiding `\b` misses on concatenated scam handles like `kycrefund@fakebank`) and ensured `removeOverridePill()` clears stale SPA override pills on route changes.
+  - Updated `package_extension.py` to emit atomic `.sha256` sidecars alongside the 17-file MV3 runtime ZIP.
+- **Verification**:
+  - Command: `py_audit.py extension/scripts --fail-on high`, `node --check`, `node --test extension/tests/*.test.mjs`, `package_extension.py`, `validate_artifact.py --source-root extension --fail-on-stale --json`, and live headless Chromium CDP E2E.
+  - Result: `0` Python audit findings; `20/20` Node tests passed; release ZIP validated (`120243` bytes, stale=`false`, `0` errors); Chromium MV3 verified `test-safe.html`, `test-suspicious.html` (amber banner), `test-scam.html` (red overlay + PIN/pwd/submit lock + checkbox Override + Re-Lock), `0` console errors on `google.com`/`github.com`, Popup `CRITICAL (100)` + `Confirm Scam`/`False Alarm`, and `test-qr.html` 4-QR sweep (`test-scam.html` critical, `github.com` safe, text, and `upi://pay` lure critical).
+- **Next Step / Open Risks**:
+  - Next: When `backend/` production API is deployed, update only `ML_API_URL` and `BACKEND_API_URL` in `extension/config.js`.
+
+## Step 07 — Full 6-Pillar Audit, Security Hardening, Packaging & Live E2E Verification
+- **Status**: `done`
+- **Timestamp (UTC)**: `2026-12-06T12:04:00Z`
+- **Checkpoint ID**: `ckpt-004` (pre-edit baseline) → `ckpt-005` (post-verification)
+- **Goal**: Apply full engineering skills (`repository-recon`, `sprint-controller`, `thorough-file-debugging`, `root-cause-debugger`, `security-audit`, `regression-testing`, `proper-documentation`, `release-validator`, `checkpoint-system`, `checkpoint-manager`) across all 6 extension pillars: Manifest V3, Background/Content scripts, Popup UI, URL/DOM/Form extraction, QR scanner, and Warning & Defense interface.
+- **Files Read / Modified**:
+  - Read: `extension/manifest.json`, `extension/config.js`, `extension/background.js`, `extension/content.js`, `extension/offscreen.html`, `extension/offscreen.js`, `extension/popup.html`, `extension/popup.css`, `extension/popup.js`, `extension/lib/analyzer.js`, `extension/lib/heuristics.js`, `extension/mocks/*.mjs`, `extension/tests/*.test.mjs`, `extension/test-pages/test-qr.html`
+  - Modified: `extension/manifest.json`, `extension/lib/analyzer.js`, `extension/lib/heuristics.js`, `extension/background.js`, `extension/offscreen.js`, `extension/content.js`, `extension/popup.js`, `extension/popup.css`, `extension/README.md`, `extension/tests/config-and-manifest.test.mjs`, `extension/tests/heuristics-and-analyzer.test.mjs`, `extension/tests/qr-and-dom.test.mjs`, `extension/docs/STEP_LOG.md`
+  - Created: `extension/scripts/package_extension.py`, `extension/dist/phishlens-ai-extension-v1.0.0.zip`, `extension/dist/phishlens-ai-extension-v1.0.0.zip.sha256`
+- **Decisions & Trade-offs**:
+  - Fixed `content.js` `.card` CSS (`overflow: hidden` was overriding `overflow-y: auto`), normalized camelCase/snake_case field names (`bank_pin`, `userPin`, `one-time-code`), extracted `formaction` and cross-origin `iframe` signals, added non-blocking Trusted-Types-safe amber warning banner on `suspicious` pages, and kept `safe` pages at zero DOM footprint.
+  - Enforced `sender.id === chrome.runtime.id` and extension-origin trust checks (`sender.origin === extensionOrigin`) in `background.js`, bound tab-sent scan/override URLs to `sender.tab.url`, restricted QR uploads/fetches to `image/*` MIME types, added a 10s timeout + contrast pass in `offscreen.js`, and fell back to cached `assessment.url` when `chrome.tabs.get(tabId)` omits `.url` without `tabs` permission.
+  - Classified dangerous non-HTTP QR URI schemes (`javascript:`, `vbscript:`, `data:text/html`, `intent:`, `file:`, USSD `tel:`, `upi://`) in `lib/analyzer.js` and `popup.js`.
+  - Built clean MV3 `.zip` packager (`scripts/package_extension.py`) excluding dev-only folders (`.checkpoints/`, `mocks/`, `tests/`, `test-pages/`, `docs/`, `scripts/`).
+- **Verification**:
+  - `node --check` on all `.js`/`.mjs` files (excluding `vendor/`): all syntax OK.
+  - `py_audit.py extension/scripts --fail-on low`: `0 HIGH, 0 MEDIUM, 0 LOW`.
+  - `node --test tests/*.test.mjs`: `20/20` passing, `0` failing.
+  - Live `msedge.exe --headless=new` MV3 CDP E2E run: `0` exceptions; verified `test-safe.html`, `test-suspicious.html` (amber banner, 0 locks), `test-scam.html` (`overflowY: auto`, PIN/password/submit locks, checkbox-gated unlock), and `test-qr.html` (4/4 QRs including `upi://pay`, popup `SUSPICIOUS` + 4 QR cards).
+  - `package_extension.py` + `validate_artifact.py --fail-on-stale --write-sha256`: clean 17-entry MV3 `.zip` with zero warnings/errors.

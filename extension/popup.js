@@ -116,6 +116,7 @@ function animateScoreValue(targetScore) {
     const progress = Math.min(1, (now - startTs) / durationMs);
     const eased = 1 - Math.pow(1 - progress, 3);
     const current = Math.round(from + (to - from) * eased);
+    popupState.displayedScore = current;
     elements.riskScore.textContent = String(current).padStart(2, "0");
     if (progress < 1) {
       popupState.animFrameId = requestAnimationFrame(tick);
@@ -264,7 +265,7 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
 }
 
 function formatQrBadgeText(record) {
-  if (record.is_url && record.verdict) {
+  if ((record.is_url || record.dangerous_scheme) && record.verdict) {
     return `${record.verdict.toUpperCase()} (${record.risk_score ?? 0})`;
   }
   return "PLAIN TEXT";
@@ -293,6 +294,7 @@ function renderLastQrCard(lastQr) {
     return;
   }
   elements.qrLatestCard.hidden = false;
+  elements.qrLatestCard.setAttribute("data-verdict", lastQr.verdict || "text");
   elements.qrLatestContent.textContent = lastQr.content;
   elements.qrLatestSummary.textContent = lastQr.summary || "Decoded QR payload.";
   elements.qrLatestVerdict.textContent = formatQrBadgeText(lastQr);
@@ -329,7 +331,13 @@ function renderPageQrsList(records) {
 
     const lbl = document.createElement("span");
     lbl.className = "section-title";
-    lbl.textContent = record.is_url ? record.domain || "QR URL" : "QR PAYLOAD";
+    lbl.textContent = record.is_url
+      ? record.domain || "QR URL"
+      : record.upi
+        ? `UPI · ${record.upi.payee_vpa || "PAY"}`
+        : record.dangerous_scheme
+          ? "UNSAFE URI"
+          : "QR PAYLOAD";
 
     const badge = document.createElement("span");
     badge.className = "qr-badge";
@@ -517,8 +525,12 @@ async function scanQrImageFile(file, sourceLabel = "popup_upload") {
       return;
     }
     renderLastQrCard(result.record);
+    const badgeTag =
+      result.record.is_url || result.record.dangerous_scheme
+        ? result.record.verdict.toUpperCase()
+        : "TEXT";
     setQrUploadStatus(
-      `Decoded (${result.record.is_url ? result.record.verdict.toUpperCase() : "TEXT"}) from ${file.name || "image"}.`,
+      `Decoded (${badgeTag}) from ${file.name || "image"}.`,
       "ok"
     );
   } catch (err) {

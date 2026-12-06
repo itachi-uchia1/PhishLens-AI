@@ -1,6 +1,6 @@
 /**
- * Pure URL, payload, verdict, and contract normalization helpers shared by the
- * MV3 service worker, popup UI, mock ML server, and automated unit tests.
+ * Pure URL, payload, verdict, UPI QR, and contract normalization helpers shared by
+ * the MV3 service worker, popup UI, mock ML server, and automated unit tests.
  */
 
 export const VALID_USER_ACTIONS = Object.freeze([
@@ -14,6 +14,8 @@ export const VERDICT_LEVELS = Object.freeze({
   SUSPICIOUS: "suspicious",
   CRITICAL: "critical",
 });
+
+const UPI_LURE_RE = /(refund|cashback|reward|bonus|kyc|urgent|verify|claim|lottery|prize|suspend|block)/i;
 
 /**
  * Clamp any numeric score input into an integer between 0 and 100 inclusive.
@@ -121,6 +123,199 @@ export function isAnalyzableUrl(rawUrl) {
 }
 
 /**
+ * Compute lexical URL features aligned with PhishLens ML feature extraction.
+ *
+ * @param {unknown} rawUrl
+ * @returns {object}
+ */
+export function extractUrlFeatures(rawUrl) {
+  const clean = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  const info = parseUrlSafe(clean);
+  const host = info.hostname || "";
+  const labels = host.split(".").filter(Boolean);
+  const dotCount = (host.match(/\./g) || []).length;
+  const hyphenCount = (host.match(/-/g) || []).length;
+  const atSymbolCount = (clean.match(/@/g) || []).length;
+  const ipLiteral = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ? 1 : 0;
+
+  let entropy = 0;
+  if (clean.length > 0) {
+    const counts = new Map();
+    for (const ch of clean) {
+      counts.set(ch, (counts.get(ch) || 0) + 1);
+    }
+    for (const count of counts.values()) {
+      const p = count / clean.length;
+      entropy -= p * Math.log2(p);
+    }
+  }
+
+  return {
+    url_length: clean.length,
+    domain_length: host.length,
+    subdomain_count: ipLiteral ? 0 : Math.max(0, labels.length - 2),
+    dot_count: dotCount,
+    hyphen_count: hyphenCount,
+    at_symbol_count: atSymbolCount,
+    ip_literal: ipLiteral,
+    shannon_entropy: Number(entropy.toFixed(4)),
+  };
+}
+
+/**
+ * Parse a `upi://pay?...` payment QR URI into structured fields.
+ *
+ * @param {unknown} content
+ * @returns {{ is_upi: boolean, payee_vpa: string, payee_name: string, amount: number, currency: string, note: string, payee_domain_match: number } | null}
+ */
+export function parseUpiPayload(content, sourcePageUrl = "") {
+  const clean = typeof content === "string" ? content.trim() : "";
+  if (!clean || !/^upi:\/\/pay\b/i.test(clean)) {
+    return null;
+  }
+  let params;
+  try {
+    const queryIdx = clean.indexOf("?");
+    params = new URLSearchParams(queryIdx >= 0 ? clean.slice(queryIdx + 1) : "");
+  } catch {
+    return null;
+  }
+  const payeeVpa = (params.get("pa") || "").trim();
+  const payeeName = (params.get("pn") || "").trim();
+  const currency = (params.get("cu") || "INR").trim().toUpperCase();
+  const note = (params.get("tn") || "").trim();
+  const rawAmt = Number.parseFloat((params.get("am") || "0").replace(/,/g, ""));
+  const amount = Number.isFinite(rawAmt) && rawAmt >= 0 ? rawAmt : 0;
+
+  let payeeDomainMatch = 0;
+  const pageHost = extractDomain(sourcePageUrl);
+  if (payeeVpa && pageHost && pageHost !== "unknown" && pageHost !== "local-file") {
+    const mainLabel = pageHost.replace(/^www\./, "").split(".")[0] || "";
+    const lowerVpa = payeeVpa.toLowerCase();
+    if (mainLabel.length >= 2 && lowerVpa.includes(mainLabel)) {
+      payeeDomainMatch = 1;
+    }
+  }
+
+  return {
+    is_upi: true,
+    payee_vpa: payeeVpa,
+    payee_name: payeeName,
+    amount,
+    currency,
+    note,
+    payee_domain_match: payeeDomainMatch,
+  };
+}
+
+/**
+ * Validate that a data URL declares an image MIME type (never text/html or scripts).
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isImageDataUrl(value) {
+  if (typeof value !== "string") {
+    return false;
+  }
+  return /^data:image\/[a-z0-9.+-]+(?:;charset=[^;,]+)?(?:;base64)?,/i.test(value.trim());
+}
+
+/**
+ * Detect hazardous executable, privileged, or risky UPI payment URI schemes inside QR payloads.
+ *
+ * @param {string} content
+ * @param {string} [sourcePageUrl]
+ * @returns {object | null}
+ */
+export function classifyDangerousQrScheme(content, sourcePageUrl = "") {
+  const clean = typeof content === "string" ? content.trim() : "";
+  if (!clean) {
+    return null;
+  }
+  const lower = clean.toLowerCase();
+
+  if (
+    lower.startsWith("javascript:") ||
+    lower.startsWith("vbscript:") ||
+    lower.startsWith("data:text/html") ||
+    lower.startsWith("data:application/")
+  ) {
+    return {
+      verdict: VERDICT_LEVELS.CRITICAL,
+      risk_score: 92,
+      summary: "QR payload uses an executable script/HTML URI scheme and must not be opened.",
+      flags: [
+        {
+          id: "dangerous_qr_scheme",
+          severity: "critical",
+          title: "Executable / Script URI in QR",
+          detail: `Blocked unsafe scheme prefix: ${clean.slice(0, 48)}`,
+        },
+      ],
+    };
+  }
+
+  const upiInfo = parseUpiPayload(clean, sourcePageUrl);
+  if (upiInfo) {
+    const combinedUpiText = `${upiInfo.payee_vpa} ${upiInfo.payee_name} ${upiInfo.note}`;
+    const hasLure = UPI_LURE_RE.test(combinedUpiText);
+    const highAmount = upiInfo.amount >= 2000;
+    const score =
+      40 +
+      (hasLure ? 30 : 0) +
+      (highAmount ? 18 : 0) +
+      (upiInfo.payee_domain_match === 0 && sourcePageUrl ? 12 : 0);
+    const bounded = clampScore(score);
+    const verdict = resolveVerdict(bounded);
+
+    return {
+      verdict,
+      risk_score: bounded,
+      upi: upiInfo,
+      summary:
+        verdict === VERDICT_LEVELS.CRITICAL
+          ? `High-risk UPI payment QR to ${upiInfo.payee_vpa || "unknown VPA"} (${upiInfo.currency} ${upiInfo.amount}). Verify before paying.`
+          : `UPI payment QR to ${upiInfo.payee_vpa || "unknown VPA"} (${upiInfo.currency} ${upiInfo.amount}). Verify payee identity.`,
+      flags: [
+        {
+          id: "upi_qr_payment",
+          severity: verdict === VERDICT_LEVELS.CRITICAL ? "critical" : "suspicious",
+          title: hasLure ? "Suspicious UPI Lure Payment QR" : "UPI Payment Request QR",
+          detail: `Payee: ${upiInfo.payee_vpa || "n/a"} · Amount: ${upiInfo.currency} ${upiInfo.amount}`,
+        },
+      ],
+    };
+  }
+
+  if (
+    lower.startsWith("upi://") ||
+    lower.startsWith("intent:") ||
+    lower.startsWith("file:") ||
+    (lower.startsWith("tel:") && /[*#]/.test(lower))
+  ) {
+    const isPaymentUri = lower.startsWith("upi://");
+    return {
+      verdict: VERDICT_LEVELS.SUSPICIOUS,
+      risk_score: isPaymentUri ? 66 : 62,
+      summary: isPaymentUri
+        ? "QR encodes a direct UPI payment request. Verify recipient and amount before paying."
+        : "QR payload invokes a privileged local/USSD/intent URI scheme. Inspect carefully.",
+      flags: [
+        {
+          id: isPaymentUri ? "payment_qr_uri" : "suspicious_qr_scheme",
+          severity: "suspicious",
+          title: isPaymentUri ? "Payment Request URI in QR" : "Privileged / USSD URI Scheme in QR",
+          detail: `Detected sensitive non-web URI: ${clean.slice(0, 64)}`,
+        },
+      ],
+    };
+  }
+
+  return null;
+}
+
+/**
  * Normalize server or heuristic flags into uniform structured objects.
  *
  * @param {unknown} rawFlags
@@ -220,7 +415,7 @@ export function normalizeAssessment(
 
 /**
  * Build a unified QR scan record combining raw decoded payload, optional ML URL
- * assessment, and source metadata for popup and alert rendering.
+ * assessment, parsed UPI metadata, and source metadata for popup and alert rendering.
  *
  * @param {string} content - Decoded QR string.
  * @param {object|null} assessment - Normalized ML assessment when payload is a URL.
@@ -230,18 +425,32 @@ export function normalizeAssessment(
 export function buildQrScanRecord(content, assessment = null, meta = {}) {
   const cleanContent = typeof content === "string" ? content.trim() : "";
   const isUrl = isAnalyzableUrl(cleanContent);
+  const schemeAlert =
+    !assessment && !isUrl
+      ? classifyDangerousQrScheme(cleanContent, meta.sourcePageUrl || "")
+      : null;
+  const effectiveVerdict = assessment?.verdict || schemeAlert?.verdict || (isUrl ? "safe" : "text");
+  const effectiveScore = assessment?.risk_score ?? schemeAlert?.risk_score ?? 0;
+  const effectiveSummary =
+    assessment?.summary ||
+    schemeAlert?.summary ||
+    (isUrl
+      ? "URL decoded from QR image."
+      : "Plain-text / non-URL QR payload decoded.");
+  const effectiveFlags = Array.isArray(assessment?.flags)
+    ? assessment.flags
+    : schemeAlert?.flags || [];
+
   return {
     content: cleanContent,
     is_url: isUrl,
+    dangerous_scheme: Boolean(schemeAlert),
+    upi: schemeAlert?.upi || null,
     domain: isUrl ? extractDomain(cleanContent) : null,
-    verdict: assessment?.verdict || (isUrl ? "safe" : "text"),
-    risk_score: assessment?.risk_score ?? 0,
-    summary:
-      assessment?.summary ||
-      (isUrl
-        ? "URL decoded from QR image."
-        : "Plain-text / non-URL QR payload decoded."),
-    flags: Array.isArray(assessment?.flags) ? assessment.flags : [],
+    verdict: effectiveVerdict,
+    risk_score: effectiveScore,
+    summary: effectiveSummary,
+    flags: effectiveFlags,
     source_label: typeof meta.sourceLabel === "string" ? meta.sourceLabel : "qr_image",
     src_url: typeof meta.srcUrl === "string" ? meta.srcUrl : "",
     scanned_at: new Date().toISOString(),
@@ -259,4 +468,4 @@ export function isValidUserAction(action) {
   return typeof action === "string" && VALID_USER_ACTIONS.includes(action);
 }
 
-// What we have coded so far: Implemented pure URL parsing, score/verdict normalization, flag normalization, QR scan record builder, and action validation in lib/analyzer.js.
+// What we have coded so far: Implemented URL lexical feature extraction, UPI QR parsing, dangerous URI classification, score/verdict normalization, QR record building, and action validation in lib/analyzer.js.

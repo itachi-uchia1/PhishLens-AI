@@ -8,11 +8,15 @@ import { CONFIG } from "../config.js";
 import {
   buildQrScanRecord,
   clampScore,
+  classifyDangerousQrScheme,
   extractDomain,
+  extractUrlFeatures,
   isAnalyzableUrl,
+  isImageDataUrl,
   isValidUserAction,
   normalizeAssessment,
   normalizeFlags,
+  parseUpiPayload,
   resolveVerdict,
 } from "../lib/analyzer.js";
 import { evaluatePhishingSignals } from "../lib/heuristics.js";
@@ -143,8 +147,97 @@ test("buildQrScanRecord handles URL QR verdicts and plain-text QR payloads", () 
 
   const textRecord = buildQrScanRecord("AUTH-CODE-991", null, { sourceLabel: "context_menu" });
   assert.equal(textRecord.is_url, false);
+  assert.equal(textRecord.dangerous_scheme, false);
   assert.equal(textRecord.verdict, "text");
   assert.equal(textRecord.domain, null);
+
+  const jsSchemeRecord = buildQrScanRecord("javascript:alert(document.cookie)", null, {
+    sourceLabel: "popup_upload",
+  });
+  assert.equal(jsSchemeRecord.is_url, false);
+  assert.equal(jsSchemeRecord.dangerous_scheme, true);
+  assert.equal(jsSchemeRecord.verdict, "critical");
+  assert.ok(jsSchemeRecord.risk_score >= 75);
+
+  const ussdRecord = buildQrScanRecord("tel:*21*9999999999#", null, { sourceLabel: "popup_upload" });
+  assert.equal(ussdRecord.dangerous_scheme, true);
+  assert.equal(ussdRecord.verdict, "suspicious");
+  const upiScamRecord = buildQrScanRecord(
+    "upi://pay?pa=kycrefund@fakebank&pn=UrgentKYCRefund&am=4999&cu=INR",
+    null,
+    { sourceLabel: "page_canvas" }
+  );
+  assert.equal(upiScamRecord.dangerous_scheme, true);
+  assert.equal(upiScamRecord.verdict, "critical");
+  assert.ok(upiScamRecord.risk_score >= 75);
+  const upiLowRiskMismatch = buildQrScanRecord(
+    "upi://pay?pa=merchant@okaxis&pn=LocalStore&am=150&cu=INR",
+    null,
+    { sourceLabel: "page_img", sourcePageUrl: "https://other-site.example/" }
+  );
+  assert.equal(upiLowRiskMismatch.dangerous_scheme, true);
+  assert.equal(upiLowRiskMismatch.verdict, "suspicious");
+  assert.ok(classifyDangerousQrScheme("data:text/html,<script>1</script>")?.verdict === "critical");
 });
 
-// What we have coded so far: Added heuristics-and-analyzer.test.mjs covering score bounds, allowlists, critical phishing detection, QR scan records, and action validation.
+test("isImageDataUrl accepts image data URLs and rejects HTML/script payloads", () => {
+  assert.equal(isImageDataUrl("data:image/png;base64,iVBORw0KGgo="), true);
+  assert.equal(isImageDataUrl("data:image/svg+xml;base64,PHN2Zz4="), true);
+  assert.equal(isImageDataUrl("data:text/html,<script>alert(1)</script>"), false);
+  assert.equal(isImageDataUrl("javascript:alert(1)"), false);
+});
+
+test("evaluatePhishingSignals detects @ userinfo obfuscation, deep subdomains, and insecure HTTP passwords with PIN", () => {
+  const userinfoPhish = evaluatePhishingSignals(
+    { url: "https://google.com@evil-login.example/signin", features: { has_password_input: true } },
+    CONFIG.THRESHOLDS
+  );
+  assert.ok(userinfoPhish.flags.some((f) => f.id === "url_userinfo_obfuscation"));
+  assert.ok(userinfoPhish.risk_score >= 40);
+
+  const httpWithPin = evaluatePhishingSignals(
+    {
+      url: "http://banking-verify.example/auth",
+      features: { has_password_input: true, has_pin_input: true, external_iframe_count: 1 },
+    },
+    CONFIG.THRESHOLDS
+  );
+  assert.ok(httpWithPin.flags.some((f) => f.id === "insecure_password_http"));
+  assert.ok(httpWithPin.flags.some((f) => f.id === "external_iframe_with_creds"));
+  assert.equal(httpWithPin.verdict, "critical");
+});
+
+test("extractUrlFeatures, parseUpiPayload, and UPI form scoring align with PhishLens ML features", () => {
+  const feats = extractUrlFeatures("http://192.168.1.50/login@bank-secure.example");
+  assert.equal(feats.ip_literal, 1);
+  assert.equal(feats.at_symbol_count, 1);
+  assert.equal(feats.dot_count, 3);
+  assert.ok(feats.shannon_entropy > 3);
+
+  const upiUri = "upi://pay?pa=kycrefund@fakebank&pn=UrgentKYCRefund&am=4999&cu=INR";
+  const parsedUpi = parseUpiPayload(upiUri, "https://legitimate-bank.example/");
+  assert.equal(parsedUpi.is_upi, true);
+  assert.equal(parsedUpi.payee_vpa, "kycrefund@fakebank");
+  assert.equal(parsedUpi.amount, 4999);
+  assert.equal(parsedUpi.payee_domain_match, 0);
+
+  const upiQrRecord = buildQrScanRecord(upiUri, null, {
+    sourceLabel: "popup_upload",
+    sourcePageUrl: "https://legitimate-bank.example/",
+  });
+  assert.equal(upiQrRecord.dangerous_scheme, true);
+  assert.equal(upiQrRecord.verdict, "critical");
+  assert.equal(upiQrRecord.upi.amount, 4999);
+
+  const upiFormScore = evaluatePhishingSignals(
+    {
+      url: "https://rewards-claim.example/pay",
+      features: { has_upi_form: true, suspicious_keywords: ["kyc", "refund"] },
+    },
+    CONFIG.THRESHOLDS
+  );
+  assert.ok(upiFormScore.flags.some((f) => f.id === "upi_lure_form"));
+  assert.ok(upiFormScore.risk_score >= 40);
+});
+
+// What we have coded so far: Added heuristics-and-analyzer.test.mjs covering score bounds, allowlists, URL lexical features, UPI QR parsing, and action validation.

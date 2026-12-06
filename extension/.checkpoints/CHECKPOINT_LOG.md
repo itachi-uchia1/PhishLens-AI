@@ -74,3 +74,46 @@ Automated record of workspace checkpoints created before, during, and after task
   - `tests/heuristics-and-analyzer.test.mjs`
   - `tests/qr-and-dom.test.mjs`
 
+## ckpt-004 — Pre-edit baseline before full 6-pillar audit fixes
+- **Timestamp (UTC)**: 2026-12-06T11:29:44Z
+- **Mode**: `snapshot`
+- **Status**: `pre-edit`
+- **Snapshot**: `.checkpoints/snapshots/ckpt-004_pre-edit-baseline-before-full-6-pill`
+- **Summary**: Clean ckpt-003 baseline before applying security, extraction, QR, and warning/defense fixes.
+- **Changed Files (0)**:
+  - *(none)*
+
+## ckpt-005 — 6-pillar audit, hardening, packaging, and E2E verified
+- **Timestamp (UTC)**: 2026-12-06T12:05:01Z
+- **Mode**: `snapshot`
+- **Status**: `verified`
+- **Snapshot**: `.checkpoints/snapshots/ckpt-005_6-pillar-audit-hardening-packaging-a`
+- **Summary**: Hardened MV3 CSP/message trust boundaries, fixed CSS scroll & PIN regex & tab URL fallback, added suspicious caution banner, verified 20/20 tests + live Edge E2E + clean release ZIP.
+- **Changed Files (16)**:
+  - `README.md`
+  - `background.js`
+  - `content.js`
+  - `docs/STEP_LOG.md`
+  - `lib/analyzer.js`
+  - `lib/heuristics.js`
+  - `manifest.json`
+  - `offscreen.js`
+  - `popup.css`
+  - `popup.js`
+  - `scripts/package_extension.py`
+  - `test-pages/qr-upi.png`
+  - `test-pages/test-qr.html`
+  - `tests/config-and-manifest.test.mjs`
+  - `tests/heuristics-and-analyzer.test.mjs`
+  - `tests/qr-and-dom.test.mjs`
+
+## ckpt-006 — 6-pillar MV3 extension and release bundle verified
+- **Timestamp (UTC)**: 2026-12-06T12:06:15Z
+- **Mode**: `snapshot`
+- **Status**: `verified`
+- **Snapshot**: `.checkpoints/snapshots/ckpt-006_6-pillar-mv3-extension-and-release-b`
+- **Summary**: Completed 6-pillar MV3 audit, ML/UPI alignment, 20/20 Node tests, live Chromium E2E, and release ZIP validation
+- **Changed Files (2)**:
+  - `README.md`
+  - `docs/STEP_LOG.md`
+
