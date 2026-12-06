@@ -1,5 +1,12 @@
 # PhishLens AI — Member 2 Handoff & Integration Guide (`ml_engine/`)
 
+> **Solo Pre-Production Freeze Checklist (`v2` Ready)**
+>
+> - **Status:** `ACCEPTED` (solo pre-production complete) — ready for `v0.1` contract ratification and `v0.3` backend adapter plug-in whenever Member 1 & Member 3 are ready.
+> - **Active Model (`v2`):** `ml_engine/models/model.pkl` (`ml_engine/models/archive/model_v2.pkl`) — SHA-256 `58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7`
+> - **Preserved Rollback (`v1`):** `ml_engine/models/archive/model_v1.pkl` — SHA-256 `58c8614d8cdb6b88e5773722d0ca866eb59cc0b0b72172c06e4106f470be07c3`
+> - **Verification & Quality Gates:** `35/35 pytest` (`84%` coverage across `scripts/`) | `ruff check scripts/ tests/` clean | `mypy scripts/` clean (`11 source files`) | `python -m scripts.verify_my_part` `5/5 PASS`
+
 This document defines the plug-and-play integration contracts for **Member 1 (Backend Lead)** and **Member 3 (Browser Extension Developer)** to integrate Stage 1 ML scoring (`MLInterface`), anti-prompt-injection sanitization, and the Stage 7 Human-in-the-Loop feedback workflow under [.agents/skills/phishlens-plug-and-play/SKILL.md](../.agents/skills/phishlens-plug-and-play/SKILL.md).
 
 ---

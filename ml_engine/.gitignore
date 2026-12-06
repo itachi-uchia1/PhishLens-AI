@@ -1,2 +1,11 @@
 # Real-world external threat feed downloads and generated holdout/train extracts
 data/external/
+
+# Local SQLite databases
+data/*.db
+*.sqlite*
+
+# Python bytecode, test, and type-checking caches
+__pycache__/
+.pytest_cache/
+.mypy_cache/
