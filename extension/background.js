@@ -14,7 +14,9 @@ import { CONFIG } from "./config.js";
 import {
   buildQrScanRecord,
   extractDomain,
+  extractUrlFeatures,
   isAnalyzableUrl,
+  isImageDataUrl,
   isValidUserAction,
   normalizeAssessment,
   parseUrlSafe,
@@ -31,6 +33,7 @@ const SESSION_QR_KEY = "phishlens_last_qr";
 const memoryAssessments = new Map();
 const memoryPageQrs = new Map();
 const inFlightScans = new Map();
+const inFlightQrScans = new Map();
 let offscreenCreatePromise = null;
 let offscreenQueue = Promise.resolve();
 
@@ -114,6 +117,7 @@ async function getTabPageQrs(tabId) {
 async function clearTabState(tabId) {
   memoryAssessments.delete(tabId);
   memoryPageQrs.delete(tabId);
+  inFlightQrScans.delete(tabId);
   try {
     if (chrome.storage?.session) {
       await chrome.storage.session.remove([
@@ -254,6 +258,9 @@ async function fetchImageAsDataUrl(srcUrl, tabId, frameId = 0) {
   }
 
   if (srcUrl.startsWith("data:")) {
+    if (!isImageDataUrl(srcUrl)) {
+      throw new Error("Unsupported non-image data URL.");
+    }
     if (srcUrl.length > CONFIG.MAX_QR_IMAGE_BYTES * 1.4) {
       throw new Error("QR image exceeds maximum allowed size.");
     }
@@ -268,12 +275,20 @@ async function fetchImageAsDataUrl(srcUrl, tabId, frameId = 0) {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status} loading image`);
       }
+      const contentLen = Number(response.headers.get("content-length") || 0);
+      if (Number.isFinite(contentLen) && contentLen > CONFIG.MAX_QR_IMAGE_BYTES) {
+        throw new Error("Image size exceeds maximum 10 MiB limit.");
+      }
+      const rawContentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "";
+      if (rawContentType && !rawContentType.startsWith("image/") && rawContentType !== "application/octet-stream") {
+        throw new Error(`Unexpected non-image Content-Type: ${rawContentType}`);
+      }
       const buffer = await response.arrayBuffer();
       if (buffer.byteLength === 0 || buffer.byteLength > CONFIG.MAX_QR_IMAGE_BYTES) {
         throw new Error("Image size is empty or exceeds maximum 10 MiB limit.");
       }
-      const contentType = response.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
-      return arrayBufferToDataUrl(buffer, contentType);
+      const safeMime = rawContentType.startsWith("image/") ? rawContentType : "image/png";
+      return arrayBufferToDataUrl(buffer, safeMime);
     } catch {
       // Fallback to capturing rendered <img> from the active tab (covers session-gated images).
     } finally {
@@ -461,14 +476,28 @@ async function applyPageQrRecordsToAssessment(tabId, assessment, records) {
   };
   await saveTabAssessment(tabId, updated);
   await updateBadge(tabId, updated.verdict, records.length);
+  await sendTabMessageSafe(tabId, {
+    type: "PHISHLENS_APPLY_ASSESSMENT",
+    assessment: updated,
+  });
 }
 
 async function enrichAssessmentWithPageQrs(tabId, assessment, qrCandidates) {
   if (!Number.isInteger(tabId) || tabId < 0 || !Array.isArray(qrCandidates) || qrCandidates.length === 0) {
     return;
   }
-  const records = await scanCandidatesForTab(tabId, assessment.url, qrCandidates);
-  await applyPageQrRecordsToAssessment(tabId, assessment, records);
+  const job = (async () => {
+    const records = await scanCandidatesForTab(tabId, assessment.url, qrCandidates);
+    await applyPageQrRecordsToAssessment(tabId, assessment, records);
+  })();
+  inFlightQrScans.set(tabId, job);
+  try {
+    await job;
+  } finally {
+    if (inFlightQrScans.get(tabId) === job) {
+      inFlightQrScans.delete(tabId);
+    }
+  }
 }
 
 async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } = {}) {
@@ -508,6 +537,10 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
 
   const task = (async () => {
     const urlInfo = parseUrlSafe(targetUrl);
+    const featuresObj =
+      pagePayload?.features && typeof pagePayload.features === "object"
+        ? pagePayload.features
+        : {};
     const mlRequestPayload = {
       request_id: createRequestId("scan"),
       timestamp: new Date().toISOString(),
@@ -516,10 +549,8 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
       domain: extractDomain(targetUrl),
       protocol: urlInfo.protocol,
       title: typeof pagePayload?.title === "string" ? pagePayload.title : "",
-      features:
-        pagePayload?.features && typeof pagePayload.features === "object"
-          ? pagePayload.features
-          : {},
+      url_features: extractUrlFeatures(targetUrl),
+      features: featuresObj,
     };
 
     const assessment = await evaluateWithMlOrFallback(mlRequestPayload);
@@ -646,7 +677,10 @@ async function handleQrContextClick(info, tab) {
     await sessionSet(SESSION_QR_KEY, record);
 
     let alertText = `PhishLens QR Scan Result\n\nContent:\n${record.content}`;
-    if (record.assessment) {
+    if (record.upi) {
+      alertText += `\n\nUPI Payee: ${record.upi.payee_vpa || "n/a"}\nAmount: ${record.upi.currency} ${record.upi.amount}`;
+    }
+    if (record.assessment || record.dangerous_scheme) {
       alertText += `\n\nThreat Verdict: ${record.verdict.toUpperCase()} (${record.risk_score}/100)\n${record.summary}`;
     }
 
@@ -698,7 +732,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "loading" && changeInfo.url) {
     void updateBadge(tabId, "safe");
   }
-  if (changeInfo.status === "complete" && tab?.url && isAnalyzableUrl(tab.url)) {
+  if ((changeInfo.status === "complete" || changeInfo.url) && tab?.url && isAnalyzableUrl(tab.url)) {
     void sendTabMessageSafe(tabId, { type: "PHISHLENS_TRIGGER_RESCAN" });
   }
 });
@@ -719,13 +753,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== "object") {
     return false;
   }
+  if (sender?.id && sender.id !== chrome.runtime.id) {
+    return false;
+  }
   if (message.target === "offscreen") {
     return false;
   }
 
+  const extensionOrigin = new URL(chrome.runtime.getURL("")).origin;
+  const senderUrlOrigin =
+    typeof sender?.url === "string" ? parseUrlSafe(sender.url).parsed?.origin || "" : "";
+  const senderOrigin = typeof sender?.origin === "string" ? sender.origin : senderUrlOrigin;
+  const isExtensionPage =
+    (!sender?.id || sender.id === chrome.runtime.id) && senderOrigin === extensionOrigin;
+
   if (message.type === "PHISHLENS_ANALYZE_PAGE") {
     const tabId = sender?.tab?.id;
-    analyzePagePayload(tabId, message.payload, { forceRefresh: Boolean(message.forceRefresh) })
+    const rawPayload = message.payload && typeof message.payload === "object" ? message.payload : {};
+    const boundPayload = sender?.tab?.url
+      ? { ...rawPayload, url: sender.tab.url }
+      : rawPayload;
+    analyzePagePayload(tabId, boundPayload, { forceRefresh: Boolean(message.forceRefresh) })
       .then((assessment) => sendResponse({ ok: true, assessment }))
       .catch((err) =>
         sendResponse({
@@ -737,6 +785,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "PHISHLENS_GET_POPUP_STATE") {
+    if (!isExtensionPage) {
+      sendResponse({ ok: false, error: "Unauthorized sender context." });
+      return false;
+    }
     (async () => {
       const targetTab = await resolveTargetTab(message.tabId);
       const lastQr = await sessionGet(SESSION_QR_KEY);
@@ -746,13 +798,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      if (!isAnalyzableUrl(targetTab.url)) {
+      let assessment = await getTabAssessment(targetTab.id);
+      const effectiveUrl = targetTab.url || assessment?.url || "";
+
+      if (!effectiveUrl || !isAnalyzableUrl(effectiveUrl)) {
         sendResponse({
           ok: true,
           unsupported: true,
           assessment: {
-            url: targetTab.url || "",
-            domain: extractDomain(targetTab.url || ""),
+            url: effectiveUrl,
+            domain: extractDomain(effectiveUrl),
             verdict: "safe",
             risk_score: 0,
             flags: [],
@@ -765,20 +820,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
 
-      let assessment = await getTabAssessment(targetTab.id);
-      if (!assessment || assessment.url !== targetTab.url || message.forceRefresh) {
+      if (!assessment || assessment.url !== effectiveUrl || message.forceRefresh) {
         const freshDom = await sendTabMessageSafe(targetTab.id, {
           type: "PHISHLENS_COLLECT_FEATURES",
         });
         assessment = await analyzePagePayload(
           targetTab.id,
-          freshDom?.payload || { url: targetTab.url, title: targetTab.title || "", features: {} },
+          freshDom?.payload || { url: effectiveUrl, title: targetTab.title || "", features: {} },
           { forceRefresh: Boolean(message.forceRefresh) }
         );
       }
 
+      const pendingQrJob = inFlightQrScans.get(targetTab.id);
+      if (pendingQrJob) {
+        await pendingQrJob.catch(() => {});
+        assessment = (await getTabAssessment(targetTab.id)) || assessment;
+      }
+
       const cachedQrs = await getTabPageQrs(targetTab.id);
-      const pageQrs = cachedQrs && cachedQrs.url === targetTab.url ? cachedQrs.records : [];
+      const pageQrs = cachedQrs && cachedQrs.url === (assessment?.url || effectiveUrl) ? cachedQrs.records : [];
 
       sendResponse({
         ok: true,
@@ -798,10 +858,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "PHISHLENS_SCAN_QR_DATA_URL") {
+    if (!isExtensionPage) {
+      sendResponse({ ok: false, error: "Unauthorized sender context." });
+      return false;
+    }
     (async () => {
-      const dataUrl = typeof message.dataUrl === "string" ? message.dataUrl : "";
-      if (!dataUrl.startsWith("data:")) {
-        sendResponse({ ok: false, error: "Invalid image data URL." });
+      const dataUrl = typeof message.dataUrl === "string" ? message.dataUrl.trim() : "";
+      if (!isImageDataUrl(dataUrl) || dataUrl.length > CONFIG.MAX_QR_IMAGE_BYTES * 1.4) {
+        sendResponse({ ok: false, error: "Invalid or oversized image data URL." });
         return;
       }
       const decoded = await decodeAndAssessQrDataUrl(dataUrl, {
@@ -825,9 +889,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "PHISHLENS_SCAN_PAGE_QRS") {
+    if (!isExtensionPage) {
+      sendResponse({ ok: false, error: "Unauthorized sender context." });
+      return false;
+    }
     (async () => {
       const targetTab = await resolveTargetTab(message.tabId);
-      if (!targetTab || !Number.isInteger(targetTab.id) || !isAnalyzableUrl(targetTab.url)) {
+      const cachedAssessment = targetTab && Number.isInteger(targetTab.id) ? await getTabAssessment(targetTab.id) : null;
+      const effectiveUrl = targetTab?.url || cachedAssessment?.url || "";
+      if (!targetTab || !Number.isInteger(targetTab.id) || !isAnalyzableUrl(effectiveUrl)) {
         sendResponse({ ok: true, records: [] });
         return;
       }
@@ -836,8 +906,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         maxCount: 10,
       });
       const candidates = Array.isArray(collected?.candidates) ? collected.candidates : [];
-      const records = await scanCandidatesForTab(targetTab.id, targetTab.url, candidates);
-      const assessment = await getTabAssessment(targetTab.id);
+      const records = await scanCandidatesForTab(targetTab.id, effectiveUrl, candidates);
+      const assessment = (await getTabAssessment(targetTab.id)) || cachedAssessment;
       if (assessment) {
         await applyPageQrRecordsToAssessment(tabIdOrZero(targetTab.id), assessment, records);
       }
@@ -852,7 +922,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "PHISHLENS_SUBMIT_FEEDBACK") {
-    submitFeedbackToBackend(message.payload, sender?.tab || null)
+    if (!isExtensionPage) {
+      if (message.payload?.user_action !== "override") {
+        sendResponse({ ok: false, error: "Unauthorized feedback action from page context." });
+        return false;
+      }
+    }
+    const sanitizedFeedback = !isExtensionPage && sender?.tab?.url
+      ? { ...(message.payload || {}), url: sender.tab.url, source: "overlay" }
+      : message.payload;
+    submitFeedbackToBackend(sanitizedFeedback, sender?.tab || null)
       .then((result) => sendResponse(result))
       .catch((err) =>
         sendResponse({

@@ -48,6 +48,19 @@ const URGENCY_KEYWORDS = Object.freeze([
   "confirm identity",
   "security alert",
   "account closure",
+  "kyc",
+  "upi",
+  "refund",
+  "cashback",
+  "reward",
+  "bonus",
+  "action required",
+  "unusual activity",
+  "credential",
+  "wallet",
+  "limited",
+  "restricted",
+  "blocked",
 ]);
 
 function matchesAllowlistedDomain(hostname) {
@@ -117,7 +130,16 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
     );
   }
 
-  // 2. Punycode / IDN homograph or raw IP hosting.
+  // 2. Punycode / IDN homograph, @ credential obfuscation, raw IP, or deep subdomain spoofing.
+  if (urlInfo.parsed && (urlInfo.parsed.username || urlInfo.parsed.password)) {
+    pushFlag(
+      "url_userinfo_obfuscation",
+      "critical",
+      "URL Contains Embedded Credentials (@)",
+      "Link uses userinfo (@) syntax often abused to disguise the true destination host.",
+      46
+    );
+  }
   if (urlInfo.hostname.includes("xn--")) {
     pushFlag(
       "punycode_homograph",
@@ -137,12 +159,25 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
       "Login or verification page is hosted on a raw public IPv4 address.",
       28
     );
+  } else if (
+    urlInfo.hostname &&
+    urlInfo.hostname !== "localhost" &&
+    urlInfo.hostname.split(".").filter(Boolean).length >= 5
+  ) {
+    pushFlag(
+      "deep_subdomain_spoof",
+      "suspicious",
+      "Excessive Subdomain Depth",
+      `Hostname "${urlInfo.hostname}" uses deep subdomain nesting common in brand spoofing.`,
+      18
+    );
   }
 
   // 3. Credential + PIN/OTP harvesting signals from DOM.
   const hasPassword = Boolean(features.has_password_input);
   const hasPin = Boolean(features.has_pin_input);
   const sensitiveCount = Number(features.sensitive_input_count) || 0;
+  const hiddenCount = Number(features.hidden_input_count) || 0;
 
   if (hasPin && hasPassword) {
     pushFlag(
@@ -160,14 +195,6 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
       "Page solicits a PIN, CVV, or one-time security code.",
       28
     );
-  } else if (hasPassword && urlInfo.protocol === "http:" && urlInfo.hostname !== "127.0.0.1" && urlInfo.hostname !== "localhost") {
-    pushFlag(
-      "insecure_password_http",
-      "critical",
-      "Unencrypted Password Form (HTTP)",
-      "Password field served over plaintext HTTP without TLS.",
-      35
-    );
   } else if (hasPassword && sensitiveCount >= 2) {
     pushFlag(
       "multi_credential_form",
@@ -175,6 +202,31 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
       "Multiple Credential Fields Present",
       `Detected ${sensitiveCount} sensitive credential inputs on an unverified page.`,
       18
+    );
+  }
+
+  if (
+    hasPassword &&
+    urlInfo.protocol === "http:" &&
+    urlInfo.hostname !== "127.0.0.1" &&
+    urlInfo.hostname !== "localhost"
+  ) {
+    pushFlag(
+      "insecure_password_http",
+      "critical",
+      "Unencrypted Password Form (HTTP)",
+      "Password field served over plaintext HTTP without TLS.",
+      35
+    );
+  }
+
+  if (hiddenCount >= 5 && (hasPassword || hasPin)) {
+    pushFlag(
+      "excessive_hidden_inputs",
+      "suspicious",
+      "Excessive Hidden Form Inputs",
+      `Detected ${hiddenCount} hidden inputs alongside sensitive credential fields.`,
+      12
     );
   }
 
@@ -212,7 +264,7 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
     );
   }
 
-  // 5. External cross-origin form action exfiltration.
+  // 5. External cross-origin form action / iframe exfiltration.
   const externalActions = Array.isArray(features.external_form_actions)
     ? features.external_form_actions
     : [];
@@ -223,6 +275,34 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
       "Cross-Origin Form Submission Target",
       `Form submits credentials to external endpoint: ${String(externalActions[0]).slice(0, 80)}`,
       26
+    );
+  }
+  const externalIframeCount = Number(features.external_iframe_count) || 0;
+  if (externalIframeCount > 0 && (hasPassword || hasPin)) {
+    pushFlag(
+      "external_iframe_with_creds",
+      "suspicious",
+      "External Embedded Frame Alongside Credentials",
+      `Detected ${externalIframeCount} cross-origin iframe(s) on a page collecting sensitive inputs.`,
+      15
+    );
+  }
+
+  if (features.has_upi_form && (detectedUrgency.size >= 2 || externalActions.length > 0)) {
+    pushFlag(
+      "upi_lure_form",
+      "critical",
+      "Suspicious UPI Payment / VPA Harvesting Form",
+      "Page requests UPI/VPA payment details alongside urgency or external form submission.",
+      34
+    );
+  } else if (features.has_upi_form) {
+    pushFlag(
+      "upi_payment_form",
+      "suspicious",
+      "UPI Payment Input Detected",
+      "Page contains UPI/VPA payment form fields; verify merchant origin before paying.",
+      22
     );
   }
 

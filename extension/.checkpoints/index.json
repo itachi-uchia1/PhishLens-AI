@@ -1,7 +1,7 @@
 {
   "version": 1,
   "mode": "snapshot",
-  "next_seq": 4,
+  "next_seq": 7,
   "checkpoints": [
     {
       "checkpoint_id": "ckpt-001",
@@ -90,6 +90,65 @@
         "popup.js",
         "tests/heuristics-and-analyzer.test.mjs",
         "tests/qr-and-dom.test.mjs"
+      ],
+      "skipped_files": null
+    },
+    {
+      "checkpoint_id": "ckpt-004",
+      "created_at": "2026-12-06T11:29:44Z",
+      "mode": "snapshot",
+      "step": "Pre-edit baseline before full 6-pillar audit fixes",
+      "summary": "Clean ckpt-003 baseline before applying security, extraction, QR, and warning/defense fixes.",
+      "status": "pre-edit",
+      "git_commit": null,
+      "git_tag": null,
+      "snapshot_dir": ".checkpoints/snapshots/ckpt-004_pre-edit-baseline-before-full-6-pill",
+      "changed_files": [],
+      "skipped_files": null
+    },
+    {
+      "checkpoint_id": "ckpt-005",
+      "created_at": "2026-12-06T12:05:01Z",
+      "mode": "snapshot",
+      "step": "6-pillar audit, hardening, packaging, and E2E verified",
+      "summary": "Hardened MV3 CSP/message trust boundaries, fixed CSS scroll & PIN regex & tab URL fallback, added suspicious caution banner, verified 20/20 tests + live Edge E2E + clean release ZIP.",
+      "status": "verified",
+      "git_commit": null,
+      "git_tag": null,
+      "snapshot_dir": ".checkpoints/snapshots/ckpt-005_6-pillar-audit-hardening-packaging-a",
+      "changed_files": [
+        "README.md",
+        "background.js",
+        "content.js",
+        "docs/STEP_LOG.md",
+        "lib/analyzer.js",
+        "lib/heuristics.js",
+        "manifest.json",
+        "offscreen.js",
+        "popup.css",
+        "popup.js",
+        "scripts/package_extension.py",
+        "test-pages/qr-upi.png",
+        "test-pages/test-qr.html",
+        "tests/config-and-manifest.test.mjs",
+        "tests/heuristics-and-analyzer.test.mjs",
+        "tests/qr-and-dom.test.mjs"
+      ],
+      "skipped_files": null
+    },
+    {
+      "checkpoint_id": "ckpt-006",
+      "created_at": "2026-12-06T12:06:15Z",
+      "mode": "snapshot",
+      "step": "6-pillar MV3 extension and release bundle verified",
+      "summary": "Completed 6-pillar MV3 audit, ML/UPI alignment, 20/20 Node tests, live Chromium E2E, and release ZIP validation",
+      "status": "verified",
+      "git_commit": null,
+      "git_tag": null,
+      "snapshot_dir": ".checkpoints/snapshots/ckpt-006_6-pillar-mv3-extension-and-release-b",
+      "changed_files": [
+        "README.md",
+        "docs/STEP_LOG.md"
       ],
       "skipped_files": null
     }
