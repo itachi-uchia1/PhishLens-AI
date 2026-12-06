@@ -1,8 +1,10 @@
 # PhishLens AI — ML & Sanitization Module Rules (`ml_engine/`)
 
-## Role & Scope
+## Governing Skill & Role Scope
+- **Governing Project Skill:** Follow [.agents/skills/phishlens-plug-and-play/SKILL.md](../.agents/skills/phishlens-plug-and-play/SKILL.md) (`CONTRACT -> BUILD -> MOCK TEST -> PLUG IN -> VALIDATE`) on all tasks inside PhishLens AI.
 - **Owner:** Member 2 — Stage 1 ML, Sanitization & Feedback Engineer
 - **Allocated Directory:** `ml_engine/` (strictly code inside `ml_engine/`; never modify teammates' folders such as `backend/` or `extension/` without explicit permission).
+
 ## Core Deliverables
 - Stage 1 URL ML classifier (`scikit-learn` Random Forest)
 - Anti-prompt-injection & privacy sanitizer (`ml_engine/scripts/sanitizer.py`)
@@ -45,10 +47,20 @@
 7. **Cross-Runtime Compatibility Rule:**
    - Write Python 3.11+ compatible syntax only (avoid 3.14-only language features) so shared modules (`feature_extraction.py`, `sanitizer.py`) run cleanly inside Member 3's Python 3.11 backend.
 
+8. **Inference Adapter Contract (`MLInterface`):**
+   - Provide a dedicated inference adapter (`MLInterface`) that decouples backend Stage 1 prediction from `train_model.py` (the backend must never import training/retraining scripts into inference).
+   - `MLInterface` must load `models/model.pkl`, validate against `models/feature_names.json` and `models/metadata.json` (including SHA-256 and artifact existence checks), expose structured score/label/version/error outputs, and surface load/inference failures explicitly without defaulting to `SAFE`.
+
 ## Safety & Engineering Rules
 - **Strict Scope Boundary:** Never modify files outside `ml_engine/` without explicit permission.
+- **Security & Conflict Resolution Rules:**
+  - Backend/model failures must NOT silently become `SAFE`; unavailable or failed ML inference must return an explicit indeterminate/unavailable error state.
+  - Trusted UPI payees must NOT automatically make an unrelated webpage `SAFE`.
+  - Normalize hostnames and use exact hostname matching (never substring matching); threat-intelligence hits must not be bypassed by trusted-domain shortcuts.
+  - If any security rule conflicts with an existing document, schema, or code, stop and document the conflict for team approval before implementing risky behaviour.
 - **Human-in-the-Loop Retraining:** Never auto-retrain the ML model without human review (approved status recorded in `feedback_reviews`) and versioned backups (`ml_engine/models/archive/model_v1.pkl`, `model_v2.pkl`, etc.).
 - **Defensive Error Handling:** Never crash on malformed URLs, network/WHOIS timeouts, or empty/corrupted HTML—always handle exceptions gracefully and return safe fallback values.
 - **No Real Secrets or PII in Tests:** Never hardcode real credentials, API keys, or real personal IDs in test files; use synthetic placeholder strings only.
 - **Mandatory Tests:** Every new module must include a corresponding `pytest` unit test file inside `tests/` that passes before finishing.
+- **Post-Update Handoff & Plug-and-Test Rule:** After every successful, tested update (`pytest`, `ruff`, `mypy` passing), update `ml_engine/HANDOFF.md` and reproducible sample I/O contract fixtures so teammates can plug modules together and run contract/integration tests immediately.
 - **Progress Comment Convention:** Leave a concise comment at the end of every code file summarizing what has been coded so far.

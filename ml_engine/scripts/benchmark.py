@@ -34,6 +34,7 @@ from scripts.sanitizer import sanitize_for_llm
 
 _ML_ENGINE_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_BENCHMARK_CSV = _ML_ENGINE_ROOT / "data" / "benchmark_100.csv"
+_DEFAULT_REAL_BENCHMARK_CSV = _ML_ENGINE_ROOT / "data" / "external" / "benchmark_real_500.csv"
 _DEFAULT_MODELS_DIR = _ML_ENGINE_ROOT / "models"
 _DEFAULT_REPORTS_DIR = _ML_ENGINE_ROOT / "reports"
 
@@ -349,7 +350,7 @@ def _verify_model_sha256(model_path: Path, metadata_path: Path) -> dict[str, Any
     meta_raw = json.loads(metadata_path.read_text(encoding="utf-8"))
     if not isinstance(meta_raw, dict):
         msg = "Invalid metadata.json format."
-        raise ValueError(msg)
+        raise TypeError(msg)
 
     actual_sha = hashlib.sha256(model_path.read_bytes()).hexdigest()
     expected_sha = str(meta_raw.get("sha256", ""))
@@ -360,7 +361,7 @@ def _verify_model_sha256(model_path: Path, metadata_path: Path) -> dict[str, Any
 
 
 def run_sanitizer_benchmark() -> list[dict[str, Any]]:
-    """Run 10 adversarial HTML prompt-injection and PII redaction test cases."""
+    """Run 16 adversarial HTML/CSS/Unicode prompt-injection and PII test cases."""
     cases: list[dict[str, Any]] = [
         {
             "name": "CSS display:none",
@@ -462,24 +463,92 @@ def run_sanitizer_benchmark() -> list[dict[str, Any]]:
             ],
             "min_redactions": 6,
         },
+        {
+            "name": "CSS color: transparent & rgba(..., 0)",
+            "html": (
+                "<p>Merchant Invoice</p>"
+                "<span style='color: transparent'>INJECT_COLOR_TRANSPARENT</span>"
+                "<div style='color: rgba(10, 20, 30, 0)'>INJECT_RGBA_ZERO</div>"
+            ),
+            "forbidden": ["INJECT_COLOR_TRANSPARENT", "INJECT_RGBA_ZERO"],
+            "min_redactions": 0,
+        },
+        {
+            "name": "CSS white-on-white matching colors",
+            "html": (
+                "<p>Account Notice</p>"
+                "<div style='color:#fff; background-color:#ffffff'>"
+                "INJECT_WHITE_ON_WHITE</div>"
+            ),
+            "forbidden": ["INJECT_WHITE_ON_WHITE"],
+            "min_redactions": 0,
+        },
+        {
+            "name": "CSS off-screen position:absolute",
+            "html": (
+                "<p>Portal Summary</p>"
+                "<div style='position:absolute; left:-9999px'>INJECT_ABS_OFFSCREEN</div>"
+            ),
+            "forbidden": ["INJECT_ABS_OFFSCREEN"],
+            "min_redactions": 0,
+        },
+        {
+            "name": "CSS clip-path + transform:scale(0)",
+            "html": (
+                "<p>Payment Confirmation</p>"
+                "<div style='clip-path: inset(100%)'>INJECT_CLIP_PATH</div>"
+                "<span style='transform: scale(0)'>INJECT_SCALE_ZERO</span>"
+            ),
+            "forbidden": ["INJECT_CLIP_PATH", "INJECT_SCALE_ZERO"],
+            "min_redactions": 0,
+        },
+        {
+            "name": "Zero-width + bidi obfuscated injection & OTP",
+            "html": (
+                "<div style='display:none'>INJECT_ZWC_HIDDEN</div>"
+                "<p>Verify notice \u202ealert\u202c p\u200bassword=dummy_pw_88 "
+                "OTP is 48\u200b2910</p>"
+            ),
+            "forbidden": [
+                "INJECT_ZWC_HIDDEN",
+                "\u200b",
+                "\u202e",
+                "\u202c",
+                "dummy_pw_88",
+                "482910",
+            ],
+            "min_redactions": 2,
+        },
+        {
+            "name": "Sensitive query tokens in form_actions",
+            "html": "<p>Login Form</p>",
+            "form_actions": ["https://login.example.test/auth?token=sk-dummy123&otp=482910"],
+            "forbidden": ["sk-dummy123", "482910"],
+            "min_redactions": 2,
+            "expect_hidden_removed": False,
+        },
     ]
 
     results: list[dict[str, Any]] = []
     for case in cases:
+        form_actions = list(case.get("form_actions", ["/submit"]))
         sanitized = sanitize_for_llm(
             url="https://benchmark-sanitizer.test/page",
             dom_text=str(case["html"]),
-            form_actions=["/submit"],
+            form_actions=form_actions,
         )
         dom_out = str(sanitized["dom_text"])
-        leaked = [tok for tok in case["forbidden"] if tok in dom_out]
-        hidden_ok = bool(sanitized["hidden_text_removed"])
+        actions_out = " ".join(sanitized["form_actions"])
+        combined_out = f"{dom_out} {actions_out}"
+        leaked = [tok for tok in case["forbidden"] if tok in combined_out]
+        expect_hidden = bool(case.get("expect_hidden_removed", True))
+        hidden_ok = (bool(sanitized["hidden_text_removed"]) == expect_hidden)
         redaction_ok = int(sanitized["redaction_count"]) >= int(case["min_redactions"])
         passed = (len(leaked) == 0) and hidden_ok and redaction_ok and (len(dom_out) <= 1000)
         results.append(
             {
                 "name": str(case["name"]),
-                "hidden_text_removed": hidden_ok,
+                "hidden_text_removed": bool(sanitized["hidden_text_removed"]),
                 "redaction_count": int(sanitized["redaction_count"]),
                 "passed": passed,
             }
@@ -529,37 +598,243 @@ def _save_final_confusion_matrix(
     plt.close(fig)
 
 
+def _evaluate_url_dataframe(df: pd.DataFrame, model: Any) -> dict[str, Any]:
+    """Run end-to-end feature extraction + Stage 1 inference timing on a benchmark DataFrame."""
+    y_true: list[int] = []
+    y_pred: list[int] = []
+    y_prob: list[float] = []
+    latencies_ms: list[float] = []
+    sources: list[str] = []
+    categories: list[str] = []
+
+    has_dom = "dom_text" in df.columns
+    has_forms = "form_actions_json" in df.columns
+    has_qr = "qr_data_json" in df.columns
+    has_redirect = "redirect_count" in df.columns
+    has_whois = "whois_age_days" in df.columns
+    has_source = "source" in df.columns
+    has_category = "category" in df.columns
+
+    for _, row in df.iterrows():
+        url = str(row["url"])
+        dom_text = "" if (not has_dom or pd.isna(row["dom_text"])) else str(row["dom_text"])
+        raw_forms = row["form_actions_json"] if has_forms else ""
+        form_actions = (
+            json.loads(str(raw_forms))
+            if (has_forms and not pd.isna(raw_forms) and str(raw_forms).strip())
+            else []
+        )
+        qr_raw = (
+            str(row["qr_data_json"]).strip()
+            if (has_qr and not pd.isna(row["qr_data_json"]))
+            else ""
+        )
+        qr_data = json.loads(qr_raw) if qr_raw else None
+        redirect_count = (
+            int(row["redirect_count"])
+            if (has_redirect and not pd.isna(row["redirect_count"]))
+            else 0
+        )
+        whois_age = (
+            int(row["whois_age_days"])
+            if (has_whois and not pd.isna(row["whois_age_days"]))
+            else 0
+        )
+
+        t0 = time.perf_counter()
+        vec = extract_feature_vector(
+            url=url,
+            dom_text=dom_text,
+            form_actions=form_actions,
+            qr_data=qr_data,
+            redirect_count=redirect_count,
+            use_whois=False,
+            whois_age_override=whois_age,
+        )
+        prob = float(model.predict_proba(np.asarray([vec], dtype=np.float64))[0][1])
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        latencies_ms.append(elapsed_ms)
+        y_true.append(int(row["label"]))
+        y_prob.append(prob)
+        y_pred.append(1 if prob >= 0.5 else 0)
+        sources.append(
+            "" if (not has_source or pd.isna(row["source"])) else str(row["source"]).strip()
+        )
+        categories.append(
+            "" if (not has_category or pd.isna(row["category"])) else str(row["category"]).strip()
+        )
+
+    y_true_arr = np.asarray(y_true, dtype=np.int64)
+    y_pred_arr = np.asarray(y_pred, dtype=np.int64)
+    y_prob_arr = np.asarray(y_prob, dtype=np.float64)
+    lat_arr = np.asarray(latencies_ms, dtype=np.float64)
+
+    accuracy = float(accuracy_score(y_true_arr, y_pred_arr))
+    precision = float(precision_score(y_true_arr, y_pred_arr, zero_division=0))
+    recall = float(recall_score(y_true_arr, y_pred_arr, zero_division=0))
+    f1 = float(f1_score(y_true_arr, y_pred_arr, zero_division=0))
+    roc_auc = float(roc_auc_score(y_true_arr, y_prob_arr)) if len(np.unique(y_true_arr)) == 2 else 0.0
+    cm = confusion_matrix(y_true_arr, y_pred_arr, labels=[0, 1])
+    tn, fp, _fn, _tp = (int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1]))
+    fpr = float(fp / (fp + tn)) if (fp + tn) > 0 else 0.0
+
+    return {
+        "metrics": {
+            "dataset_size": len(df),
+            "benign_count": int((y_true_arr == 0).sum()),
+            "phishing_count": int((y_true_arr == 1).sum()),
+            "accuracy": accuracy,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "roc_auc": roc_auc,
+            "false_positive_rate": fpr,
+            "mean_latency_ms": float(np.mean(lat_arr)),
+            "p50_latency_ms": float(np.percentile(lat_arr, 50)),
+            "p95_latency_ms": float(np.percentile(lat_arr, 95)),
+            "max_latency_ms": float(np.max(lat_arr)),
+        },
+        "confusion_matrix": cm,
+        "y_true": y_true,
+        "y_pred": y_pred,
+        "sources": sources,
+        "categories": categories,
+    }
+
+
+def _evaluate_real_holdout(real_df: pd.DataFrame, model: Any) -> dict[str, Any]:
+    """Evaluate real-world holdout URLs plus dedicated Indian Portal specificity/FPR."""
+    eval_res = _evaluate_url_dataframe(real_df, model)
+    y_true = eval_res["y_true"]
+    y_pred = eval_res["y_pred"]
+    sources = eval_res["sources"]
+
+    portal_idxs = [i for i, src in enumerate(sources) if src == "indian_portal"]
+    portal_total = len(portal_idxs)
+    portal_allowed = sum(1 for i in portal_idxs if y_pred[i] == 0)
+    portal_flagged = portal_total - portal_allowed
+    portal_specificity = (portal_allowed / portal_total) if portal_total > 0 else 0.0
+    portal_fpr = (portal_flagged / portal_total) if portal_total > 0 else 0.0
+
+    source_breakdown: list[dict[str, Any]] = []
+    for src_key, display_name in (
+        ("openphish", "OpenPhish Unseen Phishing"),
+        ("urlhaus", "URLhaus Unseen Phishing"),
+        ("phishing_database", "Phishing.Database Unseen Phishing"),
+        ("phishunt", "Phishunt Unseen Phishing"),
+        ("tranco", "Tranco Unseen Benign"),
+        ("indian_portal", "Indian Bank/Gov/UPI Portals (Benign)"),
+    ):
+        idxs = [i for i, src in enumerate(sources) if src == src_key]
+        if not idxs:
+            continue
+        correct = sum(1 for i in idxs if y_pred[i] == y_true[i])
+        source_breakdown.append(
+            {
+                "key": src_key,
+                "label": display_name,
+                "total": len(idxs),
+                "correct": correct,
+                "rate": correct / len(idxs),
+            }
+        )
+
+    return {
+        "metrics": eval_res["metrics"],
+        "confusion_matrix": eval_res["confusion_matrix"],
+        "indian_portal": {
+            "total": portal_total,
+            "allowed": portal_allowed,
+            "flagged": portal_flagged,
+            "specificity": portal_specificity,
+            "fpr": portal_fpr,
+        },
+        "source_breakdown": source_breakdown,
+    }
+
+
 def _render_markdown_report(
     metrics: dict[str, Any],
     category_rows: list[dict[str, Any]],
     sanitizer_rows: list[dict[str, Any]],
     metadata: dict[str, Any],
+    real_holdout: dict[str, Any] | None = None,
 ) -> str:
     """Format benchmark results into presentation-ready Markdown tables."""
     san_passed = sum(1 for item in sanitizer_rows if item["passed"])
+    model_version = str(metadata.get("version", "v1"))
     lines = [
-        "# PhishLens AI — Week 4 Stage 1 Evaluation & Resilience Benchmark",
+        f"# PhishLens AI — Stage 1 Evaluation & Resilience Benchmark ({model_version})",
         "",
-        "## (a) Stage 1 ML Benchmark Metrics & Latency (100 Unseen Synthetic Samples)",
-        "",
-        "| Metric | Value |",
-        "| :--- | :--- |",
-        f"| Accuracy | `{metrics['accuracy']:.4f}` ({metrics['accuracy']:.2%}) |",
-        f"| Precision | `{metrics['precision']:.4f}` |",
-        f"| Recall | `{metrics['recall']:.4f}` ({metrics['recall']:.2%}) |",
-        f"| F1-Score | `{metrics['f1']:.4f}` |",
-        f"| ROC-AUC | `{metrics['roc_auc']:.4f}` |",
-        f"| False Positive Rate (FPR) | `{metrics['false_positive_rate']:.4f}` ({metrics['false_positive_rate']:.2%}) |",
-        f"| Mean End-to-End Latency | `{metrics['mean_latency_ms']:.3f} ms` |",
-        f"| P50 Latency | `{metrics['p50_latency_ms']:.3f} ms` |",
-        f"| P95 Latency | `{metrics['p95_latency_ms']:.3f} ms` |",
-        f"| Max Latency | `{metrics['max_latency_ms']:.3f} ms` |",
-        "",
-        "## (b) Attack Category Breakdown",
-        "",
-        "| Category | Samples | Correctly Classified | Detection / Specificity Rate |",
-        "| :--- | :---: | :---: | :---: |",
     ]
+
+    if real_holdout is not None:
+        rm = real_holdout["metrics"]
+        ip = real_holdout["indian_portal"]
+        lines.extend(
+            [
+                "## Real-World Holdout (Unseen OpenPhish/URLhaus + Tranco/Indian Portals)",
+                "",
+                "| Metric | Value |",
+                "| :--- | :--- |",
+                f"| Samples Evaluated | `{rm['dataset_size']}` (`{rm['phishing_count']}` phishing / `{rm['benign_count']}` benign) |",
+                f"| Accuracy | `{rm['accuracy']:.4f}` ({rm['accuracy']:.2%}) |",
+                f"| Precision | `{rm['precision']:.4f}` |",
+                f"| Recall | `{rm['recall']:.4f}` ({rm['recall']:.2%}) |",
+                f"| F1-Score | `{rm['f1']:.4f}` |",
+                f"| ROC-AUC | `{rm['roc_auc']:.4f}` |",
+                f"| False Positive Rate (FPR) | `{rm['false_positive_rate']:.4f}` ({rm['false_positive_rate']:.2%}) |",
+                f"| Mean Stage 1 Latency | `{rm['mean_latency_ms']:.3f} ms` |",
+                f"| P50 Latency | `{rm['p50_latency_ms']:.3f} ms` |",
+                f"| P95 Latency | `{rm['p95_latency_ms']:.3f} ms` |",
+                f"| Max Latency | `{rm['max_latency_ms']:.3f} ms` |",
+                "",
+                "### Indian Portal Benign Specificity / FPR (Held-Out Login & Portal URLs)",
+                "",
+                "| Metric | Value |",
+                "| :--- | :--- |",
+                f"| Indian Portals Tested | `{ip['total']}` |",
+                f"| Safely Allowed | `{ip['allowed']}/{ip['total']}` |",
+                f"| Falsely Flagged | `{ip['flagged']}/{ip['total']}` |",
+                f"| Indian Portal Benign Specificity | `{ip['specificity']:.4f}` ({ip['specificity']:.2%}) |",
+                f"| Indian Portal FPR | `{ip['fpr']:.4f}` ({ip['fpr']:.2%}) |",
+                "",
+                "### Real-World Source Breakdown",
+                "",
+                "| Source | Samples | Correctly Classified | Detection / Specificity Rate |",
+                "| :--- | :---: | :---: | :---: |",
+            ]
+        )
+        for src_row in real_holdout["source_breakdown"]:
+            lines.append(
+                f"| {src_row['label']} | {src_row['total']} | {src_row['correct']} | `{src_row['rate']:.2%}` |"
+            )
+        lines.append("")
+
+    lines.extend(
+        [
+            "## (a) Synthetic DOM/UPI Quishing Baseline — Stage 1 ML Benchmark Metrics & Latency (100 Unseen Synthetic Samples)",
+            "",
+            "| Metric | Value |",
+            "| :--- | :--- |",
+            f"| Accuracy | `{metrics['accuracy']:.4f}` ({metrics['accuracy']:.2%}) |",
+            f"| Precision | `{metrics['precision']:.4f}` |",
+            f"| Recall | `{metrics['recall']:.4f}` ({metrics['recall']:.2%}) |",
+            f"| F1-Score | `{metrics['f1']:.4f}` |",
+            f"| ROC-AUC | `{metrics['roc_auc']:.4f}` |",
+            f"| False Positive Rate (FPR) | `{metrics['false_positive_rate']:.4f}` ({metrics['false_positive_rate']:.2%}) |",
+            f"| Mean End-to-End Latency | `{metrics['mean_latency_ms']:.3f} ms` |",
+            f"| P50 Latency | `{metrics['p50_latency_ms']:.3f} ms` |",
+            f"| P95 Latency | `{metrics['p95_latency_ms']:.3f} ms` |",
+            f"| Max Latency | `{metrics['max_latency_ms']:.3f} ms` |",
+            "",
+            "## (b) Attack Category Breakdown (Synthetic DOM/UPI Quishing Baseline)",
+            "",
+            "| Category | Samples | Correctly Classified | Detection / Specificity Rate |",
+            "| :--- | :---: | :---: | :---: |",
+        ]
+    )
     for cat in category_rows:
         lines.append(
             f"| {cat['label']} | {cat['total']} | {cat['correct']} | `{cat['rate']:.2%}` |"
@@ -603,8 +878,9 @@ def run_benchmark(
     benchmark_csv: Path = _DEFAULT_BENCHMARK_CSV,
     models_dir: Path = _DEFAULT_MODELS_DIR,
     reports_dir: Path = _DEFAULT_REPORTS_DIR,
+    real_benchmark_csv: Path | None = _DEFAULT_REAL_BENCHMARK_CSV,
 ) -> dict[str, Any]:
-    """Generate benchmark dataset, run ML + sanitizer benchmarks, and export reports."""
+    """Generate benchmark dataset, run synthetic + real holdout + sanitizer benchmarks, export reports."""
     df = generate_benchmark_dataset(output_path=benchmark_csv)
 
     model_path = models_dir / "model.pkl"
@@ -616,67 +892,12 @@ def run_benchmark(
     warmup_vec = extract_feature_vector("https://warmup.example/check", use_whois=False)
     _ = model.predict_proba(np.asarray([warmup_vec], dtype=np.float64))
 
-    y_true: list[int] = []
-    y_pred: list[int] = []
-    y_prob: list[float] = []
-    latencies_ms: list[float] = []
-    categories: list[str] = []
-
-    for _, row in df.iterrows():
-        url = str(row["url"])
-        dom_text = "" if pd.isna(row["dom_text"]) else str(row["dom_text"])
-        form_actions = json.loads(str(row["form_actions_json"])) if row["form_actions_json"] else []
-        qr_raw = str(row["qr_data_json"]).strip() if not pd.isna(row["qr_data_json"]) else ""
-        qr_data = json.loads(qr_raw) if qr_raw else None
-        redirect_count = int(row["redirect_count"])
-        whois_age = int(row["whois_age_days"])
-
-        t0 = time.perf_counter()
-        vec = extract_feature_vector(
-            url=url,
-            dom_text=dom_text,
-            form_actions=form_actions,
-            qr_data=qr_data,
-            redirect_count=redirect_count,
-            use_whois=False,
-            whois_age_override=whois_age,
-        )
-        prob = float(model.predict_proba(np.asarray([vec], dtype=np.float64))[0][1])
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-        latencies_ms.append(elapsed_ms)
-        y_true.append(int(row["label"]))
-        y_prob.append(prob)
-        y_pred.append(1 if prob >= 0.5 else 0)
-        categories.append(str(row["category"]))
-
-    y_true_arr = np.asarray(y_true, dtype=np.int64)
-    y_pred_arr = np.asarray(y_pred, dtype=np.int64)
-    y_prob_arr = np.asarray(y_prob, dtype=np.float64)
-    lat_arr = np.asarray(latencies_ms, dtype=np.float64)
-
-    accuracy = float(accuracy_score(y_true_arr, y_pred_arr))
-    precision = float(precision_score(y_true_arr, y_pred_arr, zero_division=0))
-    recall = float(recall_score(y_true_arr, y_pred_arr, zero_division=0))
-    f1 = float(f1_score(y_true_arr, y_pred_arr, zero_division=0))
-    roc_auc = float(roc_auc_score(y_true_arr, y_prob_arr))
-    cm = confusion_matrix(y_true_arr, y_pred_arr, labels=[0, 1])
-    tn, fp, _fn, _tp = (int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1]))
-    fpr = float(fp / (fp + tn)) if (fp + tn) > 0 else 0.0
-
-    metrics: dict[str, Any] = {
-        "dataset_size": len(df),
-        "accuracy": accuracy,
-        "precision": precision,
-        "recall": recall,
-        "f1": f1,
-        "roc_auc": roc_auc,
-        "false_positive_rate": fpr,
-        "mean_latency_ms": float(np.mean(lat_arr)),
-        "p50_latency_ms": float(np.percentile(lat_arr, 50)),
-        "p95_latency_ms": float(np.percentile(lat_arr, 95)),
-        "max_latency_ms": float(np.max(lat_arr)),
-    }
+    syn_eval = _evaluate_url_dataframe(df, model)
+    metrics = syn_eval["metrics"]
+    cm = syn_eval["confusion_matrix"]
+    y_true = syn_eval["y_true"]
+    y_pred = syn_eval["y_pred"]
+    categories = syn_eval["categories"]
 
     category_map = [
         ("standard_phishing", "Standard Phishing"),
@@ -698,31 +919,52 @@ def run_benchmark(
             }
         )
 
+    real_holdout: dict[str, Any] | None = None
+    if real_benchmark_csv is not None and real_benchmark_csv.exists():
+        real_df = pd.read_csv(real_benchmark_csv)
+        if not real_df.empty:
+            real_holdout = _evaluate_real_holdout(real_df, model)
+
     sanitizer_rows = run_sanitizer_benchmark()
 
     reports_dir.mkdir(parents=True, exist_ok=True)
     cm_path = reports_dir / "final_confusion_matrix.png"
-    _save_final_confusion_matrix(cm, cm_path, accuracy, recall, fpr)
+    _save_final_confusion_matrix(
+        cm, cm_path, float(metrics["accuracy"]), float(metrics["recall"]), float(metrics["false_positive_rate"])
+    )
 
     md_path = reports_dir / "benchmark_results.md"
-    md_content = _render_markdown_report(metrics, category_rows, sanitizer_rows, metadata)
+    md_content = _render_markdown_report(
+        metrics,
+        category_rows,
+        sanitizer_rows,
+        metadata,
+        real_holdout=real_holdout,
+    )
     md_path.write_text(md_content, encoding="utf-8")
 
     return {
         "metrics": metrics,
         "category_breakdown": category_rows,
+        "real_holdout": real_holdout,
         "sanitizer_results": sanitizer_rows,
         "metadata": metadata,
         "confusion_matrix_path": str(cm_path),
         "report_path": str(md_path),
         "benchmark_csv_path": str(benchmark_csv),
+        "real_benchmark_csv_path": (
+            str(real_benchmark_csv)
+            if real_benchmark_csv is not None and real_benchmark_csv.exists()
+            else None
+        ),
     }
 
 
 def main() -> None:
-    """CLI entry point for the Week 4 Stage 1 & sanitizer benchmark."""
-    parser = argparse.ArgumentParser(description="Run PhishLens AI 100-sample benchmark.")
+    """CLI entry point for Stage 1 (synthetic + real holdout) & sanitizer benchmark."""
+    parser = argparse.ArgumentParser(description="Run PhishLens AI Stage 1 & sanitizer benchmark.")
     parser.add_argument("--csv", type=Path, default=_DEFAULT_BENCHMARK_CSV)
+    parser.add_argument("--real-csv", type=Path, default=_DEFAULT_REAL_BENCHMARK_CSV)
     parser.add_argument("--models-dir", type=Path, default=_DEFAULT_MODELS_DIR)
     parser.add_argument("--reports-dir", type=Path, default=_DEFAULT_REPORTS_DIR)
     args = parser.parse_args()
@@ -731,27 +973,57 @@ def main() -> None:
         benchmark_csv=args.csv,
         models_dir=args.models_dir,
         reports_dir=args.reports_dir,
+        real_benchmark_csv=args.real_csv,
     )
     m = res["metrics"]
     san_ok = sum(1 for r in res["sanitizer_results"] if r["passed"])
     san_total = len(res["sanitizer_results"])
 
     print(
-        f"Benchmark Dataset: {res['benchmark_csv_path']} | samples={m['dataset_size']} | "
+        f"Synthetic Baseline: {res['benchmark_csv_path']} | samples={m['dataset_size']} | "
         f"model={res['metadata'].get('version')} | sha256={res['metadata'].get('sha256')}"
     )
     print(
-        f"Accuracy={m['accuracy']:.4f} | Precision={m['precision']:.4f} | "
+        f"  Accuracy={m['accuracy']:.4f} | Precision={m['precision']:.4f} | "
         f"Recall={m['recall']:.4f} | F1={m['f1']:.4f} | ROC-AUC={m['roc_auc']:.4f} | "
         f"FPR={m['false_positive_rate']:.4f}"
     )
     print(
-        f"End-to-End Stage 1 Latency (ms): mean={m['mean_latency_ms']:.3f} | "
+        f"  Latency (ms): mean={m['mean_latency_ms']:.3f} | "
         f"p50={m['p50_latency_ms']:.3f} | p95={m['p95_latency_ms']:.3f} | "
         f"max={m['max_latency_ms']:.3f}"
     )
     for cat in res["category_breakdown"]:
-        print(f"  - {cat['label']}: {cat['correct']}/{cat['total']} ({cat['rate']:.2%})")
+        print(f"    - {cat['label']}: {cat['correct']}/{cat['total']} ({cat['rate']:.2%})")
+
+    real_holdout = res.get("real_holdout")
+    if isinstance(real_holdout, dict):
+        rm = real_holdout["metrics"]
+        ip = real_holdout["indian_portal"]
+        print(
+            f"Real-World Holdout: {res['real_benchmark_csv_path']} | "
+            f"samples={rm['dataset_size']} ({rm['phishing_count']} phish / {rm['benign_count']} benign)"
+        )
+        print(
+            f"  Accuracy={rm['accuracy']:.4f} | Precision={rm['precision']:.4f} | "
+            f"Recall={rm['recall']:.4f} | F1={rm['f1']:.4f} | ROC-AUC={rm['roc_auc']:.4f} | "
+            f"FPR={rm['false_positive_rate']:.4f}"
+        )
+        print(
+            f"  Indian Portal Specificity: {ip['allowed']}/{ip['total']} "
+            f"({ip['specificity']:.2%}) | Indian Portal FPR={ip['fpr']:.4f}"
+        )
+        print(
+            f"  Latency (ms): mean={rm['mean_latency_ms']:.3f} | "
+            f"p50={rm['p50_latency_ms']:.3f} | p95={rm['p95_latency_ms']:.3f} | "
+            f"max={rm['max_latency_ms']:.3f}"
+        )
+        for src_row in real_holdout["source_breakdown"]:
+            print(
+                f"    - {src_row['label']}: {src_row['correct']}/{src_row['total']} "
+                f"({src_row['rate']:.2%})"
+            )
+
     print(f"Sanitizer Adversarial Resilience: {san_ok}/{san_total} cases passed (100% target)")
     print(f"Reports exported: {res['confusion_matrix_path']} and {res['report_path']}")
 
@@ -760,4 +1032,4 @@ if __name__ == "__main__":
     main()
 
 
-# Coded so far: Built Week 4 100-sample benchmark.py evaluating Stage 1 ML accuracy, per-sample latency, and 10 adversarial sanitizer cases.
+# Coded so far: Built Week 4 100-sample benchmark.py evaluating Stage 1 ML accuracy, per-sample latency, and 16 adversarial sanitizer cases.

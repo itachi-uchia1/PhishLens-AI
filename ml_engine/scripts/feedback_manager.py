@@ -23,6 +23,7 @@ from typing import Any
 import pandas as pd
 
 from scripts.dataset_builder import DATASET_COLUMNS
+from scripts.feature_extraction import extract_domain, extract_registered_domain
 from scripts.train_model import evaluate_candidate_model, export_model_bundle
 
 _ML_ENGINE_ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +79,17 @@ def get_feedback_status(db_path: Path = _DEFAULT_DB_PATH) -> dict[str, Any]:
                 "SELECT COUNT(*) FROM feedback_log WHERE user_verdict = 'FALSE_ALARM'"
             ).fetchone()[0]
         )
+        flagged_false_alarms = int(
+            conn.execute(
+                """
+                SELECT COUNT(DISTINCT fl.scan_id)
+                FROM feedback_log fl
+                JOIN scan_log sl ON sl.id = fl.scan_id
+                WHERE fl.user_verdict = 'FALSE_ALARM'
+                  AND sl.policy_verdict IN ('SUSPICIOUS', 'HIGH_RISK')
+                """
+            ).fetchone()[0]
+        )
         threats_blocked = int(
             conn.execute(
                 "SELECT COUNT(*) FROM scan_log "
@@ -118,7 +130,7 @@ def get_feedback_status(db_path: Path = _DEFAULT_DB_PATH) -> dict[str, Any]:
     finally:
         conn.close()
 
-    dashboard_fpr = (false_alarms / threats_blocked) if threats_blocked > 0 else 0.0
+    dashboard_fpr = (flagged_false_alarms / threats_blocked) if threats_blocked > 0 else 0.0
     overall_fpr = (false_alarms / total_scans) if total_scans > 0 else 0.0
     return {
         "total_scans": total_scans,
@@ -129,6 +141,7 @@ def get_feedback_status(db_path: Path = _DEFAULT_DB_PATH) -> dict[str, Any]:
         "approved_consumed": approved_consumed,
         "rejected_count": rejected_count,
         "false_alarm_reports": false_alarms,
+        "flagged_false_alarm_scans": flagged_false_alarms,
         "dashboard_fpr": round(dashboard_fpr, 6),
         "overall_false_alarm_rate": round(overall_fpr, 6),
         "user_reported_fpr": round(overall_fpr, 6),
@@ -140,7 +153,7 @@ def print_status_table(db_path: Path = _DEFAULT_DB_PATH) -> dict[str, Any]:
     stats = get_feedback_status(db_path)
     dashboard_fpr_display = (
         f"{stats['dashboard_fpr']:.2%} "
-        f"({stats['false_alarm_reports']}/{stats['threats_blocked']})"
+        f"({stats['flagged_false_alarm_scans']}/{stats['threats_blocked']})"
         if stats["threats_blocked"] > 0
         else "0.00% (0/0)"
     )
@@ -404,9 +417,10 @@ def _recover_dataset_rows(conn: sqlite3.Connection) -> tuple[list[int], list[dic
         redirect_count = _coerce_non_neg_int(redirect_raw)
         whois_age_days = _coerce_non_neg_int(whois_raw)
 
+        clean_url = str(row["url"]).strip()
         recovered.append(
             {
-                "url": str(row["url"]).strip(),
+                "url": clean_url,
                 "dom_text": dom_text,
                 "form_actions_json": json.dumps(form_actions),
                 "qr_data_json": json.dumps(qr_data) if qr_data is not None else "",
@@ -414,6 +428,7 @@ def _recover_dataset_rows(conn: sqlite3.Connection) -> tuple[list[int], list[dic
                 "whois_age_days": whois_age_days,
                 "label": int(row["resolved_label"]),
                 "source": "human_feedback",
+                "domain_group": extract_registered_domain(clean_url) or extract_domain(clean_url),
             }
         )
     return feedback_ids, recovered
@@ -426,6 +441,11 @@ def _merge_feedback_into_dataset(
     """Merge human_feedback rows into dataset DataFrame, updating duplicate URLs cleanly."""
     if dataset_path.exists():
         base_df = pd.read_csv(dataset_path)
+        if "domain_group" not in base_df.columns:
+            base_df["domain_group"] = [
+                extract_registered_domain(str(u)) or extract_domain(str(u))
+                for u in base_df["url"]
+            ]
     else:
         base_df = pd.DataFrame(columns=DATASET_COLUMNS)
 

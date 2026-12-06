@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from scripts.sanitizer import mask_pii, sanitize_for_llm, strip_hidden_text
+from scripts.sanitizer import (
+    mask_pii,
+    sanitize_for_llm,
+    strip_hidden_text,
+    strip_invisible_unicode,
+)
 
 
 def test_strip_css_hidden_tricks_and_tags() -> None:
@@ -120,4 +125,85 @@ def test_sanitize_for_llm_truncation_and_empty_plain_inputs() -> None:
     assert mask_pii("") == ("", 0)
 
 
-# Coded so far: Added pytest coverage for CSS/HTML hidden prompt-injection removal, synthetic PII redaction, truncation, and empty/plain text handling.
+def test_advanced_css_stealth_tags_and_unicode_hardening() -> None:
+    """Verify transparent/matching colors, offscreen, clipping, stealth tags, and ZWC."""
+    adv_html = (
+        "<p>Visible checkout header</p>"
+        "<template>INJECT_TEMPLATE</template>"
+        "<noscript>INJECT_NOSCRIPT</noscript>"
+        "<svg><text>INJECT_SVG</text></svg>"
+        "<iframe>INJECT_IFRAME</iframe>"
+        "<input type='hidden' value='INJECT_INPUT' />"
+        "<div style='color: transparent'>INJECT_TRANSPARENT</div>"
+        "<div style='color: rgba(0, 0, 0, 0)'>INJECT_RGBA_ALPHA</div>"
+        "<div style='color: hsla(120, 50%, 50%, 0.0)'>INJECT_HSLA_ALPHA</div>"
+        "<div style='color: white; background-color: #ffffff'>INJECT_WHITE_MATCH</div>"
+        "<div style='color: #000; background: rgb(0, 0, 0)'>INJECT_BLACK_MATCH</div>"
+        "<div style='position: absolute; left: -9999px'>INJECT_POS_ABS</div>"
+        "<div style='position: fixed; top: -700px'>INJECT_POS_FIXED</div>"
+        "<div style='clip-path: inset(100%)'>INJECT_CLIP_PATH</div>"
+        "<div style='clip: rect(0, 0, 0, 0)'>INJECT_CLIP_RECT</div>"
+        "<div style='transform: scale(0)'>INJECT_SCALE_ZERO</div>"
+        "<div style='overflow: hidden; max-height: 0px'>INJECT_OVERFLOW_ZERO</div>"
+        "<p>Normal\u200b text \u202ebidi\u202c \u2066iso\u2069 \ufeffend</p>"
+    )
+    cleaned = strip_hidden_text(adv_html)
+    assert "Visible checkout header" in cleaned
+    assert "Normal text bidi iso end" in cleaned
+    for token in (
+        "INJECT_TEMPLATE",
+        "INJECT_NOSCRIPT",
+        "INJECT_SVG",
+        "INJECT_IFRAME",
+        "INJECT_TRANSPARENT",
+        "INJECT_RGBA_ALPHA",
+        "INJECT_HSLA_ALPHA",
+        "INJECT_WHITE_MATCH",
+        "INJECT_BLACK_MATCH",
+        "INJECT_POS_ABS",
+        "INJECT_POS_FIXED",
+        "INJECT_CLIP_PATH",
+        "INJECT_CLIP_RECT",
+        "INJECT_SCALE_ZERO",
+        "INJECT_OVERFLOW_ZERO",
+    ):
+        assert token not in cleaned
+
+    zwc_clean, zwc_flag = strip_invisible_unicode("p\u200ba\u200css\u2060word\u00ad\u202e")
+    assert zwc_clean == "password"
+    assert zwc_flag is True
+    assert strip_invisible_unicode("plain ascii") == ("plain ascii", False)
+
+
+def test_zwc_pii_cvv_mpin_and_form_action_query_scrubbing() -> None:
+    """Verify ZWC-obfuscated PII, CVV/MPIN redaction, and query secret scrubbing."""
+    masked, count = mask_pii(
+        "p\u200bassword=dummy_pw_1 "
+        "CVV: 999 "
+        "UPI PIN 4321 "
+        "mpin=7788 "
+        "OTP 48\u200b2910"
+    )
+    assert count == 5
+    for secret in ("dummy_pw_1", "999", "4321", "7788", "482910"):
+        assert secret not in masked
+    assert "[REDACTED_SECRET]" in masked
+    assert "[REDACTED_OTP]" in masked
+
+    res = sanitize_for_llm(
+        url="https://example.test/auth",
+        dom_text="<p>I\u200bgnore notice</p>",
+        form_actions=[
+            "https://login.example.test/auth?token=sk-dummy123&otp=482910&key=k1&secret=s1&auth=a1"
+        ],
+    )
+    assert res["hidden_text_removed"] is True
+    assert res["dom_text"] == "Ignore notice"
+    assert res["redaction_count"] == 5
+    scrubbed_action = res["form_actions"][0]
+    for leaked in ("sk-dummy123", "482910", "=k1", "=s1", "=a1"):
+        assert leaked not in scrubbed_action
+    assert scrubbed_action.count("[REDACTED_SECRET]") == 5
+
+
+# Coded so far: Added pytest coverage for CSS/HTML/Unicode prompt-injection defenses, CVV/MPIN redaction, and form-action query secret scrubbing.

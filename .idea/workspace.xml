@@ -6,7 +6,20 @@
   <component name="ChangeListManager">
     <list default="true" id="4526ee7d-abc6-49cf-b207-5eea24f74586" name="Changes" comment="new addition">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/extension/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/extension/README.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/HANDOFF.md" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/HANDOFF.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/README.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/contracts/sample_io.json" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/contracts/sample_io.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/data/dataset.csv" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/data/dataset.csv" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/models/metadata.json" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/models/metadata.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/models/model.pkl" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/models/model.pkl" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/reports/benchmark_results.md" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/reports/benchmark_results.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/reports/final_confusion_matrix.png" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/reports/final_confusion_matrix.png" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/reports/model_versions.csv" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/reports/model_versions.csv" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/scripts/benchmark.py" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/scripts/benchmark.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/scripts/dataset_builder.py" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/scripts/dataset_builder.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/scripts/feature_extraction.py" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/scripts/feature_extraction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/scripts/feedback_manager.py" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/scripts/feedback_manager.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/ml_engine/scripts/train_model.py" beforeDir="false" afterPath="$PROJECT_DIR$/ml_engine/scripts/train_model.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -22,6 +35,7 @@
   </component>
   <component name="Git.Settings">
     <option name="INCOMING_COMMITS_CHECK_STRATEGY" value="FETCH" />
+    <option name="PUSH_AUTO_UPDATE" value="true" />
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
     <option name="ROOT_SYNC" value="SYNC" />
   </component>
@@ -31,12 +45,12 @@
     &quot;assignee&quot;: &quot;rrockyhero-commits&quot;
   }
 }</component>
-  <component name="GithubPullRequestsUISettings">{
-  &quot;selectedUrlAndAccountId&quot;: {
-    &quot;url&quot;: &quot;https://github.com/itachi-uchia1/PhishLens-AI.git&quot;,
-    &quot;accountId&quot;: &quot;431d1299-b75b-4fc2-8250-2aff3895ad11&quot;
+  <component name="GithubPullRequestsUISettings"><![CDATA[{
+  "selectedUrlAndAccountId": {
+    "url": "https://github.com/itachi-uchia1/PhishLens-AI.git",
+    "accountId": "e6d57d4a-9005-4964-a193-138589de6497"
   }
-}</component>
+}]]></component>
   <component name="NextEditCompletionFeaturesState">
     <decayedCancelled>
       <entry key="MS100" value="1.0002277920573008" />
@@ -101,6 +115,9 @@
   &quot;fromUser&quot;: false
 }</component>
   <component name="ProjectId" id="3N2dspiYGLjrYsLX9u5qARaUbm9" />
+  <component name="ProjectLevelVcsManager">
+    <ConfirmationsSetting value="2" id="Add" />
+  </component>
   <component name="ProjectViewState">
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
@@ -142,6 +159,7 @@
       <workItem from="1796451559280" duration="291000" />
       <workItem from="1796451861049" duration="277000" />
       <workItem from="1796452147105" duration="6063000" />
+      <workItem from="1796568930885" duration="2427000" />
     </task>
     <task id="LOCAL-00001" summary="new addition">
       <option name="closed" value="true" />
@@ -151,7 +169,31 @@
       <option name="project" value="LOCAL" />
       <updated>1796451108441</updated>
     </task>
-    <option name="localTasksCounter" value="2" />
+    <task id="LOCAL-00002" summary="new addition">
+      <option name="closed" value="true" />
+      <created>1796569018692</created>
+      <option name="number" value="00002" />
+      <option name="presentableId" value="LOCAL-00002" />
+      <option name="project" value="LOCAL" />
+      <updated>1796569018692</updated>
+    </task>
+    <task id="LOCAL-00003" summary="new addition">
+      <option name="closed" value="true" />
+      <created>1796569373087</created>
+      <option name="number" value="00003" />
+      <option name="presentableId" value="LOCAL-00003" />
+      <option name="project" value="LOCAL" />
+      <updated>1796569373087</updated>
+    </task>
+    <task id="LOCAL-00004" summary="new addition">
+      <option name="closed" value="true" />
+      <created>1796570321859</created>
+      <option name="number" value="00004" />
+      <option name="presentableId" value="LOCAL-00004" />
+      <option name="project" value="LOCAL" />
+      <updated>1796570321859</updated>
+    </task>
+    <option name="localTasksCounter" value="5" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">

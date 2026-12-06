@@ -11,12 +11,13 @@ import math
 import re
 import threading
 import time
+import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import Levenshtein
 import whois
@@ -132,6 +133,43 @@ _UPI_DOM_RE = re.compile(
     re.IGNORECASE,
 )
 _TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+_INVISIBLE_UNICODE_RE = re.compile(
+    r"[\u00ad\u200b-\u200d\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
+)
+_HOMOGLYPH_TABLE: dict[int, str] = str.maketrans(
+    {
+        "\u0430": "a",  # Cyrillic а
+        "\u0435": "e",  # Cyrillic е
+        "\u0451": "e",  # Cyrillic ё
+        "\u043e": "o",  # Cyrillic о
+        "\u0440": "p",  # Cyrillic р
+        "\u0441": "c",  # Cyrillic с
+        "\u0445": "x",  # Cyrillic х
+        "\u0456": "i",  # Cyrillic і
+        "\u0443": "y",  # Cyrillic у
+        "\u043a": "k",  # Cyrillic к
+        "\u043c": "m",  # Cyrillic м
+        "\u0442": "t",  # Cyrillic т
+        "\u0432": "b",  # Cyrillic в
+        "\u043d": "h",  # Cyrillic н
+        "\u0455": "s",  # Cyrillic ѕ
+        "\u0458": "j",  # Cyrillic ј
+        "\u03bf": "o",  # Greek ο
+        "\u03b1": "a",  # Greek α
+        "\u03bd": "v",  # Greek ν
+        "\u03b5": "e",  # Greek ε
+        "\u03b9": "i",  # Greek ι
+        "\u03ba": "k",  # Greek κ
+        "\u03c1": "p",  # Greek ρ
+        "\u03c4": "t",  # Greek τ
+        "\u03c7": "x",  # Greek χ
+        "\u0131": "i",  # Latin dotless ı
+        "0": "o",
+        "1": "l",
+        "3": "e",
+        "5": "s",
+    }
+)
 
 _WHOIS_TTL_SECONDS = 3600.0
 _WHOIS_CACHE: dict[str, tuple[float, int]] = {}
@@ -211,6 +249,24 @@ def extract_domain(url: str) -> str:
     return _normalize_domain(host)
 
 
+def extract_registered_domain(url_or_domain: str) -> str:
+    """Extract normalized registered (eTLD+1 heuristic) domain or IP literal."""
+    domain = extract_domain(url_or_domain)
+    if not domain:
+        return ""
+    if _is_ip_literal(domain):
+        return domain
+
+    labels = [part for part in domain.split(".") if part]
+    if not labels:
+        return ""
+    if len(labels) >= 3 and f"{labels[-2]}.{labels[-1]}" in _MULTI_PART_TLDS:
+        return ".".join(labels[-3:])
+    if len(labels) >= 2:
+        return ".".join(labels[-2:])
+    return labels[0]
+
+
 def _domain_labels_and_subdomains(domain: str) -> tuple[str, int]:
     """Return (main_domain_label, subdomain_count) for a normalized domain."""
     if not domain:
@@ -238,15 +294,68 @@ def shannon_entropy(text: str) -> float:
     return float(entropy)
 
 
+def normalize_homoglyph_label(label: str) -> tuple[str, bool]:
+    """Decode Punycode/IDN, apply NFKC, and fold lookalike homoglyphs to ASCII."""
+    if not isinstance(label, str) or not label:
+        return "", False
+
+    raw = label.strip().lower()
+    was_obfuscated = False
+
+    if raw.startswith("xn--"):
+        was_obfuscated = True
+        try:
+            decoded = raw.encode("ascii").decode("idna").lower()
+        except (UnicodeError, ValueError):
+            decoded = raw
+    else:
+        decoded = raw
+
+    if any(ord(ch) > 127 for ch in decoded):
+        was_obfuscated = True
+
+    decoded, stripped_count = _INVISIBLE_UNICODE_RE.subn("", decoded)
+    if stripped_count > 0:
+        was_obfuscated = True
+
+    nfkc = unicodedata.normalize("NFKC", decoded).lower()
+    if nfkc != decoded:
+        was_obfuscated = True
+
+    decomposed = "".join(
+        ch for ch in unicodedata.normalize("NFD", nfkc) if unicodedata.category(ch) != "Mn"
+    )
+    if decomposed != nfkc:
+        was_obfuscated = True
+
+    folded = decomposed.translate(_HOMOGLYPH_TABLE)
+    if folded != decomposed:
+        was_obfuscated = True
+
+    return folded, was_obfuscated
+
+
 def levenshtein_min_distance(domain: str, brands: list[str] = TOP_BRANDS) -> int:
     """Return minimum Levenshtein edit distance from main domain label to TOP_BRANDS."""
     if not brands:
         return 0
-    clean_domain = _normalize_domain(domain) if isinstance(domain, str) else ""
+    raw_input = domain if isinstance(domain, str) else ""
+    raw_had_unicode_or_zwc = any(ord(ch) > 127 for ch in raw_input) or bool(
+        _INVISIBLE_UNICODE_RE.search(raw_input)
+    )
+    clean_domain = _normalize_domain(raw_input)
     if "/" in clean_domain or ":" in clean_domain:
-        clean_domain = extract_domain(domain)
+        clean_domain = extract_domain(raw_input)
     main_label, _ = _domain_labels_and_subdomains(clean_domain)
-    return min(int(Levenshtein.distance(main_label, brand.lower())) for brand in brands)
+    skeleton, was_obfuscated = normalize_homoglyph_label(main_label)
+    was_obfuscated = was_obfuscated or raw_had_unicode_or_zwc
+
+    raw_dist = min(int(Levenshtein.distance(main_label, brand.lower())) for brand in brands)
+    skel_dist = min(int(Levenshtein.distance(skeleton, brand.lower())) for brand in brands)
+    min_dist = min(raw_dist, skel_dist)
+    if was_obfuscated and min_dist == 0:
+        return 1
+    return min_dist
 
 
 def _coerce_datetime_utc(value: Any) -> datetime | None:
@@ -334,17 +443,23 @@ def parse_upi_payload(qr_data: dict[str, Any] | str | None) -> tuple[float, str 
     amount_str: str | None = None
     payee_str: str | None = None
 
-    if payload and "upi://" in payload.lower():
-        try:
-            idx = payload.lower().find("upi://")
-            parsed = urlsplit(payload[idx:])
-            params = {k.lower(): v for k, v in parse_qs(parsed.query, keep_blank_values=False).items()}
-            if params.get("am"):
-                amount_str = str(params["am"][0])
-            if params.get("pa"):
-                payee_str = str(params["pa"][0]).strip()
-        except ValueError:
-            return 0.0, None
+    if payload:
+        decoded_payload = unquote(payload) if "upi%3a%2f%2f" in payload.lower() else payload
+        lowered_payload = decoded_payload.lower()
+        if "upi://" in lowered_payload:
+            try:
+                idx = lowered_payload.find("upi://")
+                parsed = urlsplit(decoded_payload[idx:])
+                params = {
+                    k.lower(): v
+                    for k, v in parse_qs(parsed.query, keep_blank_values=False).items()
+                }
+                if params.get("am"):
+                    amount_str = unquote(str(params["am"][0]))
+                if params.get("pa"):
+                    payee_str = unquote(str(params["pa"][0])).strip()
+            except ValueError:
+                return 0.0, None
 
     if amount_str is None and fallback_amount is not None:
         amount_str = str(fallback_amount)
@@ -418,8 +533,10 @@ def extract_features(
     domain = extract_domain(safe_url)
     _, subdomain_count = _domain_labels_and_subdomains(domain)
 
-    combined_lower = f"{safe_url} {safe_dom_text}".lower()
-    dom_lower = safe_dom_text.lower()
+    clean_url_for_kw = _INVISIBLE_UNICODE_RE.sub("", safe_url)
+    clean_dom_for_kw = _INVISIBLE_UNICODE_RE.sub("", safe_dom_text)
+    combined_lower = f"{clean_url_for_kw} {clean_dom_for_kw}".lower()
+    dom_lower = clean_dom_for_kw.lower()
 
     suspicious_count = sum(1 for kw in SUSPICIOUS_KEYWORDS if kw in combined_lower)
     qr_amount, qr_payee = parse_upi_payload(qr_data)
@@ -487,4 +604,4 @@ def extract_feature_vector(
     return [features[name] for name in FEATURE_NAMES]
 
 
-# Coded so far: Implemented the 18-feature lexical/host/DOM/QR extractor with safe WHOIS caching and Python 3.11+ compatibility.
+# Coded so far: Hardened feature_extraction.py with Punycode/homoglyph normalization, zero-width-resistant keywords, and robust UPI QR parsing.

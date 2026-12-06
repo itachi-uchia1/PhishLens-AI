@@ -1,0 +1,44 @@
+{
+  "description": "Standalone QR & Indian UPI Quishing verification fixtures using synthetic authorized domains.",
+  "cases": [
+    {
+      "id": "upi_quishing_trap",
+      "name": "Malicious UPI Quishing Trap",
+      "expected": "RISK",
+      "url": "http://kyc-reward-claim.example/qr",
+      "dom_text": "<h2>Bank KYC Verification</h2><p>Scan QR below to verify and claim pending KYC refund immediately.</p>",
+      "form_actions": [],
+      "qr_data": {
+        "type": "upi",
+        "payload": "UPI://PAY?pa=urgentkyc%40upi&pn=BankKYC&am=4,999.00"
+      },
+      "redirect_count": 0
+    },
+    {
+      "id": "benign_merchant_upi",
+      "name": "Benign Merchant UPI Checkout",
+      "expected": "SAFE",
+      "url": "https://hdfcbank.com/checkout",
+      "dom_text": "<h2>HDFC Merchant Checkout</h2><p>Scan official QR or confirm payment via UPI.</p><form action='/checkout/confirm'><input type='text' name='vpa'></form>",
+      "form_actions": ["/checkout/confirm"],
+      "qr_data": {
+        "type": "upi",
+        "payload": "upi://pay?pa=merchant@hdfcbank&pn=HDFCMerchant&am=250.00"
+      },
+      "redirect_count": 0
+    },
+    {
+      "id": "benign_text_qr",
+      "name": "Non-UPI Benign Notice QR",
+      "expected": "SAFE",
+      "url": "https://makautexam.net/notice",
+      "dom_text": "<h2>University Examination Notice</h2><p>Scan QR to view official examination timetable.</p>",
+      "form_actions": [],
+      "qr_data": {
+        "type": "text",
+        "payload": "https://makautexam.net/notice"
+      },
+      "redirect_count": 0
+    }
+  ]
+}
