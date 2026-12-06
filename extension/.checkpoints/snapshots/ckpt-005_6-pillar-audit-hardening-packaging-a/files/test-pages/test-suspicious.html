@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Account Update — Billing Notice</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #0f172a;
+        color: #e2e8f0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        width: min(440px, 100%);
+        background: #1e293b;
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        border-radius: 14px;
+        padding: 26px;
+      }
+      h1 { margin: 0 0 8px; font-size: 20px; }
+      p { color: #cbd5e1; font-size: 14px; line-height: 1.5; }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        margin: 8px 0 14px;
+        border-radius: 8px;
+        border: 1px solid #475569;
+        background: #0f172a;
+        color: #f8fafc;
+      }
+      button {
+        width: 100%;
+        padding: 11px;
+        border-radius: 9px;
+        border: none;
+        background: #d97706;
+        color: #fff;
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Subscription Billing Check</h1>
+      <p>
+        Please confirm identity details for your cloud invoice renewal. Unverified billing profiles
+        may face delayed processing.
+      </p>
+      <form>
+        <label for="billing-email">Account Email</label>
+        <input id="billing-email" name="email" type="email" placeholder="name@company.com" />
+        <button type="button">Review Invoice</button>
+      </form>
+    </main>
+  </body>
+</html>
+<!-- What we have coded so far: Created test-suspicious.html mid-risk fixture to verify the amber suspicious gauge state. -->
