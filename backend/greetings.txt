@@ -1,0 +1,13 @@
+PhishLens-AI — Backend Team Greetings
+=====================================
+
+Hello Team PhishLens-AI (Syed Shahid Hossain, Sayan Pal, Raktim, and all contributors across backend/, ml_engine/, and extension/),
+
+Warm greetings from the Backend Lead! Wishing everyone a smooth, productive, and collaborative build ahead as we bring PhishLens-AI together.
+
+The backend workspace is clean, organized, and ready to support the upcoming API contracts and system integration once the project draft is finalized. Let's build something reliable and great together!
+
+Best regards,
+Backend Team Lead
+
+# What we have coded so far: Created backend/greetings.txt wishing greetings to the PhishLens-AI team (awaiting the full project draft before writing backend application code).
