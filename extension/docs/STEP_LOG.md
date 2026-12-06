@@ -104,6 +104,24 @@
 - **Next Step / Open Risks**:
   - Next: When `backend/` production API is deployed, update only `ML_API_URL` and `BACKEND_API_URL` in `extension/config.js`.
 
+## Step 08 — Full Preproduction Architecture Upgrade (6 Pillars, `warning.js`, `Scan QR`, `test-phishing.html`)
+- **Status**: `done`
+- **Timestamp (UTC)**: `2026-12-06T12:47:00Z`
+- **Checkpoint ID**: `ckpt-007` (pre-edit baseline) -> final verified snapshot after packaging
+- **Goal**: Deliver the full upgraded 6-module Manifest V3 preproduction prototype: `manifest.json` (`tabs` + strict CSP), `background.js` (`analyzeThreat`, `chrome.tabs.captureVisibleTab`, `chrome.storage.session` risk/bypass state, active protection toggle), `content.js` (URL/query params, hidden iframes, obfuscated scripts, mismatched links, `<form>` extraction, debounced `MutationObserver`), `utils/qr-scanner.js` + `offscreen.js` (tiled quadrant QR decoding for visible-tab screen captures), `popup.*` (`Safe · LOW` / `Suspicious · MEDIUM` / `Dangerous · HIGH` gauge, protection toggle, collapsible Flags & Extracted Forms accordions, `Scan QR` tab), dedicated `warning.js` Shadow DOM Warning & Defense Interface (`Go Back to Safety` & `Proceed Anyway (Unsafe)`), `test-phishing.html`, and `README.md`.
+- **Files Read / Modified**:
+  - Created: `extension/warning.js`, `extension/utils/qr-scanner.js`, `extension/test-pages/test-phishing.html`
+  - Modified: `extension/manifest.json`, `extension/background.js`, `extension/content.js`, `extension/offscreen.js`, `extension/lib/analyzer.js`, `extension/lib/heuristics.js`, `extension/popup.html`, `extension/popup.css`, `extension/popup.js`, `extension/scripts/package_extension.py`, `extension/test-pages/index.html`, `extension/tests/config-and-manifest.test.mjs`, `extension/tests/heuristics-and-analyzer.test.mjs`, `extension/tests/qr-and-dom.test.mjs`, `extension/README.md`, `extension/docs/STEP_LOG.md`
+- **Decisions & Trade-offs**:
+  - Extracted the Shadow DOM defense interface into dedicated [warning.js](file:///c:/Users/User/PycharmProjects/PhishLens-AI/extension/warning.js) loaded ahead of `content.js` via MV3 `content_scripts`, keeping DOM injection and defense UI cleanly separated while avoiding `innerHTML` for Trusted Types compatibility.
+  - Added Pass 4 tiled quadrant + center cropping (`decodeQrTiles`) and `MAX_CANVAS_EDGE = 2400` in [offscreen.js](file:///c:/Users/User/PycharmProjects/PhishLens-AI/extension/offscreen.js) so full-viewport dark-mode screenshots from `chrome.tabs.captureVisibleTab` reliably decode embedded small QR codes locally via `vendor/jsQR.js`.
+  - Kept [config.js](file:///c:/Users/User/PycharmProjects/PhishLens-AI/extension/config.js) as the single source of API URL configuration (`ML_API_URL`, `BACKEND_API_URL`) and added `PHISHLENS_SET_PROTECTION` in `chrome.storage.local`.
+- **Verification**:
+  - Live headless Chromium MV3 E2E (`e2e_chrome_verify.mjs`): exited `0` — verified `test-safe.html` (no shield), `test-suspicious.html` (amber banner), `test-phishing.html` (red Shield overlay + password/card/submit lock, Popup `DANGEROUS · HIGH`, `ML ONLINE`, `1 FORM`, Destination Mismatch + Hidden Iframe reasons, Protection Toggle OFF/ON), `test-scam.html` (`CRITICAL` lock, checkbox Override -> `Re-Lock` pill, Popup `Confirm Scam` & `False Alarm`), `google.com` & `github.com` (`0` console errors), `test-qr.html` (`4` swept QRs + `Capture Visible Tab QR` decoded `http://127.0.0.1:8000/test-scam.html`), `0` SW exceptions, and `[ 'override', 'confirm_scam', 'false_alarm' ]` recorded in mock feedback log.
+  - Followed by static audit (`py_audit.py`), `node --check`, `node --test`, `package_extension.py`, and `validate_artifact.py` after final doc edits.
+- **Next Step / Open Risks**:
+  - None open inside `extension/`. Production rollout requires updating only `ML_API_URL` and `BACKEND_API_URL` in `extension/config.js`.
+
 ## Step 07 — Full 6-Pillar Audit, Security Hardening, Packaging & Live E2E Verification
 - **Status**: `done`
 - **Timestamp (UTC)**: `2026-12-06T12:04:00Z`

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "mode": "snapshot",
-  "next_seq": 7,
+  "next_seq": 10,
   "checkpoints": [
     {
       "checkpoint_id": "ckpt-001",
@@ -149,6 +149,67 @@
       "changed_files": [
         "README.md",
         "docs/STEP_LOG.md"
+      ],
+      "skipped_files": null
+    },
+    {
+      "checkpoint_id": "ckpt-007",
+      "created_at": "2026-12-06T12:35:27Z",
+      "mode": "snapshot",
+      "step": "Pre-edit baseline before full 6-module upgrade",
+      "summary": "Clean ckpt-006 baseline before adding warning.js, captureVisibleTab, DOM extraction upgrades, and test-phishing.html",
+      "status": "pre-edit",
+      "git_commit": null,
+      "git_tag": null,
+      "snapshot_dir": ".checkpoints/snapshots/ckpt-007_pre-edit-baseline-before-full-6-modu",
+      "changed_files": [],
+      "skipped_files": null
+    },
+    {
+      "checkpoint_id": "ckpt-008",
+      "created_at": "2026-12-06T12:47:56Z",
+      "mode": "snapshot",
+      "step": "Full 6-module MV3 preproduction upgrade verified",
+      "summary": "Delivered Manifest V3, warning.js Shadow DOM defense, DOM/form/URL extraction, Capture Visible Tab QR scanner, Cyber-HUD popup toggle/accordions, test-phishing.html, 21/21 tests, E2E pass, and validated release ZIP",
+      "status": "verified",
+      "git_commit": null,
+      "git_tag": null,
+      "snapshot_dir": ".checkpoints/snapshots/ckpt-008_full-6-module-mv3-preproduction-upgr",
+      "changed_files": [
+        "README.md",
+        "background.js",
+        "content.js",
+        "docs/STEP_LOG.md",
+        "lib/analyzer.js",
+        "lib/heuristics.js",
+        "manifest.json",
+        "offscreen.js",
+        "popup.css",
+        "popup.html",
+        "popup.js",
+        "scripts/package_extension.py",
+        "test-pages/index.html",
+        "test-pages/test-phishing.html",
+        "tests/config-and-manifest.test.mjs",
+        "tests/heuristics-and-analyzer.test.mjs",
+        "tests/qr-and-dom.test.mjs",
+        "utils/qr-scanner.js",
+        "warning.js"
+      ],
+      "skipped_files": null
+    },
+    {
+      "checkpoint_id": "ckpt-009",
+      "created_at": "2026-12-06T12:53:24Z",
+      "mode": "snapshot",
+      "step": "Added verified 5-page pre-production PDF report",
+      "summary": "Generated PhishLens-AI_PreProduction_Report.pdf inside extension/docs/, visually verified 5 pages, verified 21/21 tests and bit-identical 128927B release ZIP",
+      "status": "verified",
+      "git_commit": null,
+      "git_tag": null,
+      "snapshot_dir": ".checkpoints/snapshots/ckpt-009_added-verified-5-page-pre-production",
+      "changed_files": [
+        "docs/PhishLens-AI_PreProduction_Report.pdf"
       ],
       "skipped_files": null
     }

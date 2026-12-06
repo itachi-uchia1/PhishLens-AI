@@ -15,6 +15,12 @@ export const VERDICT_LEVELS = Object.freeze({
   CRITICAL: "critical",
 });
 
+export const RISK_LEVELS = Object.freeze({
+  LOW: "LOW",
+  MEDIUM: "MEDIUM",
+  HIGH: "HIGH",
+});
+
 const UPI_LURE_RE = /(refund|cashback|reward|bonus|kyc|urgent|verify|claim|lottery|prize|suspend|block)/i;
 
 /**
@@ -54,6 +60,27 @@ export function resolveVerdict(score, thresholds = {}) {
     return VERDICT_LEVELS.SUSPICIOUS;
   }
   return VERDICT_LEVELS.SAFE;
+}
+
+/**
+ * Convert a verdict string or numeric risk score into `LOW`, `MEDIUM`, or `HIGH`.
+ *
+ * @param {"safe"|"suspicious"|"critical"|number} verdictOrScore
+ * @param {{ SUSPICIOUS_MIN?: number, CRITICAL_MIN?: number }} [thresholds]
+ * @returns {"LOW"|"MEDIUM"|"HIGH"}
+ */
+export function resolveRiskLevel(verdictOrScore, thresholds = {}) {
+  const verdict =
+    typeof verdictOrScore === "string"
+      ? verdictOrScore.toLowerCase()
+      : resolveVerdict(verdictOrScore, thresholds);
+  if (verdict === VERDICT_LEVELS.CRITICAL || verdict === "high") {
+    return RISK_LEVELS.HIGH;
+  }
+  if (verdict === VERDICT_LEVELS.SUSPICIOUS || verdict === "medium") {
+    return RISK_LEVELS.MEDIUM;
+  }
+  return RISK_LEVELS.LOW;
 }
 
 /**
@@ -380,16 +407,25 @@ export function normalizeAssessment(
   const obj = rawResponse && typeof rawResponse === "object" ? rawResponse : {};
   const riskScore = clampScore(obj.risk_score ?? obj.score ?? 0);
   const verdict = resolveVerdict(riskScore, thresholds);
+  const riskLevel = resolveRiskLevel(verdict, thresholds);
   const flags = normalizeFlags(obj.flags);
   const url = typeof obj.url === "string" && obj.url.trim() ? obj.url.trim() : targetUrl;
+  const reasons = Array.isArray(obj.reasons)
+    ? obj.reasons.map((r) => String(r)).filter(Boolean)
+    : flags.map((f) => f.title);
 
   return {
     ok: obj.ok !== false,
     url,
     domain: extractDomain(url),
     risk_score: riskScore,
+    risk_level: riskLevel,
     verdict,
     flags,
+    reasons,
+    forms_extracted: Array.isArray(obj.forms_extracted) ? obj.forms_extracted : [],
+    query_params: obj.query_params && typeof obj.query_params === "object" ? obj.query_params : {},
+    dom_signals: obj.dom_signals && typeof obj.dom_signals === "object" ? obj.dom_signals : {},
     summary:
       typeof obj.summary === "string" && obj.summary.trim()
         ? obj.summary.trim()
@@ -448,9 +484,11 @@ export function buildQrScanRecord(content, assessment = null, meta = {}) {
     upi: schemeAlert?.upi || null,
     domain: isUrl ? extractDomain(cleanContent) : null,
     verdict: effectiveVerdict,
+    risk_level: isUrl || schemeAlert ? resolveRiskLevel(effectiveVerdict) : RISK_LEVELS.LOW,
     risk_score: effectiveScore,
     summary: effectiveSummary,
     flags: effectiveFlags,
+    reasons: effectiveFlags.map((f) => f.title),
     source_label: typeof meta.sourceLabel === "string" ? meta.sourceLabel : "qr_image",
     src_url: typeof meta.srcUrl === "string" ? meta.srcUrl : "",
     scanned_at: new Date().toISOString(),

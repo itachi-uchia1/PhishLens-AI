@@ -4,7 +4,7 @@
  * 2) Core signal engine inside mocks/ml-server.mjs for consistent, reproducible scoring.
  */
 
-import { clampScore, parseUrlSafe, resolveVerdict } from "./analyzer.js";
+import { clampScore, parseUrlSafe, resolveRiskLevel, resolveVerdict } from "./analyzer.js";
 
 const TRUSTED_ALLOWLIST_SUFFIXES = Object.freeze([
   "google.com",
@@ -19,6 +19,7 @@ const TRUSTED_ALLOWLIST_SUFFIXES = Object.freeze([
 
 const CRITICAL_URL_HINTS = Object.freeze([
   "test-scam",
+  "test-phishing",
   "phish-verify",
   "bank-pin-reset",
   "urgent-account-verify",
@@ -96,8 +97,10 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
       ok: true,
       url,
       risk_score: 4,
+      risk_level: resolveRiskLevel("safe", thresholds),
       verdict: resolveVerdict(4, thresholds),
       flags: [],
+      reasons: [],
       summary: `Verified trusted domain (${urlInfo.hostname}). Zero phishing indicators detected.`,
       model_version: "phishlens-heuristic-v1",
       analyzed_at: new Date().toISOString(),
@@ -288,6 +291,50 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
     );
   }
 
+  const hiddenIframeCount = Number(features.hidden_iframe_count) || 0;
+  if (hiddenIframeCount > 0) {
+    pushFlag(
+      "hidden_iframe_detected",
+      hiddenIframeCount >= 2 || hasPassword || hasPin ? "critical" : "suspicious",
+      "Hidden Iframe Detected",
+      `Detected ${hiddenIframeCount} hidden iframe(s) (zero-size, invisible, or display:none).`,
+      hasPassword || hasPin ? 26 : 18
+    );
+  }
+
+  const obfuscatedScriptCount = Number(features.obfuscated_script_count) || 0;
+  if (obfuscatedScriptCount > 0) {
+    pushFlag(
+      "obfuscated_script_detected",
+      "suspicious",
+      "Obfuscated Script Patterns Detected",
+      `Detected ${obfuscatedScriptCount} inline script(s) using dynamic eval/atob/hex obfuscation.`,
+      22
+    );
+  }
+
+  const mismatchedLinkCount = Number(features.mismatched_link_count) || 0;
+  if (mismatchedLinkCount > 0) {
+    pushFlag(
+      "mismatched_link_targets",
+      "critical",
+      "Deceptive Link Text vs. Destination Mismatch",
+      `Detected ${mismatchedLinkCount} link(s) displaying one domain while targeting a different host.`,
+      28
+    );
+  }
+
+  const cardInputCount = Number(features.credit_card_input_count) || 0;
+  if (cardInputCount > 0 && (urlInfo.protocol === "http:" || externalActions.length > 0)) {
+    pushFlag(
+      "untrusted_card_harvest",
+      "critical",
+      "Payment Card Harvesting Risk",
+      "Page collects credit/debit card details over an unverified or cross-origin form.",
+      28
+    );
+  }
+
   if (features.has_upi_form && (detectedUrgency.size >= 2 || externalActions.length > 0)) {
     pushFlag(
       "upi_lure_form",
@@ -313,13 +360,16 @@ export function evaluatePhishingSignals(payload, thresholds = {}) {
 
   const boundedScore = clampScore(score);
   const verdict = resolveVerdict(boundedScore, thresholds);
+  const riskLevel = resolveRiskLevel(verdict, thresholds);
 
   return {
     ok: true,
     url,
     risk_score: boundedScore,
+    risk_level: riskLevel,
     verdict,
     flags,
+    reasons: flags.map((f) => f.title),
     summary:
       verdict === "critical"
         ? "Critical phishing indicators detected — sensitive submit and PIN controls locked."

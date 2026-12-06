@@ -1,11 +1,16 @@
 /**
- * PhishLens AI — Content Shield, QR Candidate Collector & DOM Feature Extractor.
+ * PhishLens AI — Content Script (URL, DOM & Form Extraction + Control Locking).
  *
- * Security & Clean-Site Invariants:
- * - Zero `fetch()` calls (all network I/O stays in background.js to honor strict site CSPs).
- * - Zero `innerHTML` / `outerHTML` / `insertAdjacentHTML` (100% Trusted Types safe on google.com).
- * - Zero visible DOM mutations on safe or suspicious pages; only `critical` pages mount
- *   the isolated Shadow DOM shield and lock submit/PIN controls.
+ * Message-Passing Contracts:
+ * - content.js -> background.js (`PHISHLENS_ANALYZE_PAGE`):
+ *     Sends extracted URL, query_params, forms_extracted, dom_signals, features,
+ *     and qrCandidates on document_idle and on debounced dynamic DOM mutations.
+ * - background.js -> content.js (`PHISHLENS_APPLY_ASSESSMENT`):
+ *     Applies LOW / MEDIUM / HIGH verdicts via warning.js Shadow DOM interface and
+ *     locks sensitive submit/password/PIN/card inputs on HIGH risk.
+ * - warning.js callbacks -> background.js:
+ *     `PHISHLENS_SUBMIT_FEEDBACK` (`user_action: "override"`), `PHISHLENS_CLEAR_TAB_BYPASS`,
+ *     and `PHISHLENS_CLOSE_UNSAFE_TAB`.
  */
 
 (function initPhishLensContent() {
@@ -14,16 +19,20 @@
   }
   window.__PHISHLENS_CONTENT_INITIALIZED__ = true;
 
-  const SHIELD_HOST_ID = "phishlens-shield-host";
-  const WARNING_BANNER_ID = "phishlens-suspicious-banner";
-  const OVERRIDE_PILL_ID = "phishlens-override-pill";
+  const warningApi = globalThis.__PHISHLENS_WARNING__;
   const LOCK_ATTR = "data-phishlens-locked";
+  const DYNAMIC_RESCAN_DEBOUNCE_MS = 750;
+  const MAX_DYNAMIC_RESCANS = 8;
 
   const SENSITIVE_FIELD_RE = /\b(pin|otp|passcode|cvv|cvc|ssn|secret|one\s*time\s*code|security\s*code|card\s*number)\b/i;
+  const CREDIT_CARD_RE = /\b(cc|card\s*number|cardnumber|cvv|cvc|expir|pan|credit\s*card|debit\s*card)\b/i;
   const SUBMIT_TEXT_RE = /\b(submit|verify|confirm|unlock|continue|sign\s*in|log\s*in|authorize|proceed)\b/i;
   const QR_HINT_RE = /\b(qr|qrcode|barcode|scan|auth)\b/i;
   const UPI_TEXT_RE = /(?:upi:\/\/pay|\b(?:upi\s*id|vpa|virtual\s*payment\s*address|enter\s*upi|pay\s*via\s*upi)\b)/i;
   const UPI_FIELD_RE = /\b(upi|vpa|payee)\b/i;
+  const DOMAIN_TEXT_RE = /\b(?:https?:\/\/)?([a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2,})?)\b/i;
+  const OBFUSCATED_SCRIPT_RE = /\b(eval|Function|unescape|fromCharCode)\s*\(|_0x[a-f0-9]{4,}|(\\x[0-9a-f]{2}){6,}|(\\u[0-9a-f]{4}){5,}|atob\s*\([^)]{16,}\)/i;
+
   const URGENCY_TERMS = [
     "urgent",
     "suspended",
@@ -54,10 +63,13 @@
     overriddenForUrl: null,
     dismissedWarningForUrl: null,
     lastAssessment: null,
-    observer: null,
+    lastDomSignature: "",
+    dynamicRescanCount: 0,
+    dynamicDebounceTimer: null,
+    lockObserver: null,
+    domMutationObserver: null,
   };
 
-  // Track original disabled state per control so "Override & Unlock" restores faithfully.
   const originalDisabledMap = new WeakMap();
 
   function isExtensionAlive() {
@@ -85,24 +97,8 @@
   }
 
   function isInsidePhishLensUi(node) {
-    let cur = node;
-    while (cur) {
-      if (cur instanceof Element) {
-        if (
-          cur.id === SHIELD_HOST_ID ||
-          cur.id === WARNING_BANNER_ID ||
-          cur.id === OVERRIDE_PILL_ID ||
-          cur.closest?.(`#${SHIELD_HOST_ID}, #${WARNING_BANNER_ID}, #${OVERRIDE_PILL_ID}`)
-        ) {
-          return true;
-        }
-      }
-      const root = cur.getRootNode?.();
-      if (root && typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot && root.host) {
-        cur = root.host;
-      } else {
-        break;
-      }
+    if (warningApi?.isWarningUiNode) {
+      return warningApi.isWarningUiNode(node);
     }
     return false;
   }
@@ -113,24 +109,8 @@
       .replace(/[_-]+/g, " ");
   }
 
-  function isSensitivePinOrPasswordInput(input) {
-    if (!(input instanceof HTMLInputElement)) {
-      return false;
-    }
-    const inputType = (input.getAttribute("type") || "text").toLowerCase();
-    if (inputType === "password") {
-      return true;
-    }
-    if (
-      inputType === "hidden" ||
-      inputType === "submit" ||
-      inputType === "button" ||
-      inputType === "checkbox" ||
-      inputType === "radio"
-    ) {
-      return false;
-    }
-    const descriptor = normalizeFieldDescriptor(
+  function getFieldDescriptor(input) {
+    return normalizeFieldDescriptor(
       [
         input.name,
         input.id,
@@ -141,13 +121,54 @@
         .filter(Boolean)
         .join(" ")
     );
+  }
 
+  function classifySensitiveField(input) {
+    if (!(input instanceof HTMLInputElement)) {
+      return null;
+    }
+    const inputType = (input.getAttribute("type") || "text").toLowerCase();
+    if (
+      inputType === "hidden" ||
+      inputType === "submit" ||
+      inputType === "button" ||
+      inputType === "checkbox" ||
+      inputType === "radio"
+    ) {
+      return null;
+    }
+    const descriptor = getFieldDescriptor(input);
+    const autocomplete = (input.getAttribute("autocomplete") || "").toLowerCase();
+
+    if (inputType === "password") {
+      return "password";
+    }
+    if (CREDIT_CARD_RE.test(descriptor) || autocomplete.startsWith("cc-")) {
+      return "credit-card";
+    }
     if (SENSITIVE_FIELD_RE.test(descriptor)) {
-      return true;
+      return "pin-otp";
     }
     const maxLen = Number(input.getAttribute("maxlength"));
     const inputMode = (input.getAttribute("inputmode") || "").toLowerCase();
-    return inputMode === "numeric" && Number.isFinite(maxLen) && maxLen >= 4 && maxLen <= 8;
+    if (inputMode === "numeric" && Number.isFinite(maxLen) && maxLen >= 4 && maxLen <= 8) {
+      return "pin-otp";
+    }
+    if (UPI_FIELD_RE.test(descriptor)) {
+      return "upi";
+    }
+    if (inputType === "email" || autocomplete === "email" || /\bemail\b/i.test(descriptor)) {
+      return "email";
+    }
+    if (inputType === "tel" || autocomplete === "tel" || /\b(phone|mobile|tel)\b/i.test(descriptor)) {
+      return "tel";
+    }
+    return null;
+  }
+
+  function isLockableSensitiveInput(input) {
+    const kind = classifySensitiveField(input);
+    return kind === "password" || kind === "pin-otp" || kind === "credit-card";
   }
 
   function isSubmitControl(el) {
@@ -174,16 +195,138 @@
     return false;
   }
 
-  /**
-   * Collect candidate <img> and <canvas> elements likely to contain QR codes without
-   * mutating DOM or throwing cross-origin canvas SecurityErrors on clean websites.
-   */
+  function extractQueryParams(rawUrl) {
+    const paramsObj = {};
+    try {
+      const parsed = new URL(rawUrl);
+      let count = 0;
+      for (const [key, val] of parsed.searchParams.entries()) {
+        if (count >= 20) {
+          break;
+        }
+        paramsObj[key] = String(val).slice(0, 120);
+        count += 1;
+      }
+    } catch {
+      // Ignore unparseable query strings.
+    }
+    return paramsObj;
+  }
+
+  function inspectHiddenIframes() {
+    const currentOrigin = window.location.origin;
+    let externalIframeCount = 0;
+    const hiddenIframes = [];
+
+    for (const frame of document.querySelectorAll("iframe")) {
+      if (isInsidePhishLensUi(frame)) {
+        continue;
+      }
+      const rawSrc = (frame.getAttribute("src") || "").trim();
+      if (rawSrc && !rawSrc.startsWith("about:") && !rawSrc.startsWith("javascript:")) {
+        try {
+          const resolved = new URL(rawSrc, window.location.href);
+          if (
+            resolved.origin !== currentOrigin &&
+            (resolved.protocol === "http:" || resolved.protocol === "https:")
+          ) {
+            externalIframeCount += 1;
+          }
+        } catch {
+          // Ignore invalid iframe src.
+        }
+      }
+
+      const rect = frame.getBoundingClientRect();
+      const style = window.getComputedStyle(frame);
+      const hiddenReason = frame.hidden || style.display === "none"
+        ? "display:none"
+        : style.visibility === "hidden"
+          ? "visibility:hidden"
+          : Number.parseFloat(style.opacity || "1") === 0
+            ? "opacity:0"
+            : rect.width <= 2 || rect.height <= 2
+              ? "tiny-dimensions"
+              : rect.right < 0 || rect.bottom < 0
+                ? "offscreen"
+                : "";
+
+      if (hiddenReason) {
+        hiddenIframes.push({
+          src: rawSrc.slice(0, 120) || "(inline)",
+          reason: hiddenReason,
+        });
+      }
+    }
+
+    return { externalIframeCount, hiddenIframes: hiddenIframes.slice(0, 10) };
+  }
+
+  function inspectObfuscatedScripts() {
+    let obfuscatedCount = 0;
+    const scripts = Array.from(document.querySelectorAll("script"));
+    for (const script of scripts.slice(0, 25)) {
+      if (script.src) {
+        continue;
+      }
+      const snippet = (script.textContent || "").slice(0, 8192);
+      if (snippet && OBFUSCATED_SCRIPT_RE.test(snippet)) {
+        obfuscatedCount += 1;
+      }
+    }
+    return obfuscatedCount;
+  }
+
+  function rootDomainLabel(hostname) {
+    const parts = String(hostname || "").toLowerCase().replace(/^www\./, "").split(".").filter(Boolean);
+    if (parts.length >= 2) {
+      return parts.slice(-2).join(".");
+    }
+    return parts[0] || "";
+  }
+
+  function inspectMismatchedLinks() {
+    const mismatched = [];
+    const links = Array.from(document.querySelectorAll("a[href]"));
+    for (const link of links.slice(0, 80)) {
+      if (isInsidePhishLensUi(link)) {
+        continue;
+      }
+      const hrefRaw = (link.getAttribute("href") || "").trim();
+      if (!hrefRaw || hrefRaw.startsWith("#") || hrefRaw.toLowerCase().startsWith("javascript:")) {
+        continue;
+      }
+      const text = (link.textContent || "").trim();
+      const claimedMatch = text.match(DOMAIN_TEXT_RE);
+      if (!claimedMatch) {
+        continue;
+      }
+      try {
+        const actualUrl = new URL(hrefRaw, window.location.href);
+        if (actualUrl.protocol !== "http:" && actualUrl.protocol !== "https:") {
+          continue;
+        }
+        const claimedRoot = rootDomainLabel(claimedMatch[1]);
+        const actualRoot = rootDomainLabel(actualUrl.hostname);
+        if (claimedRoot && actualRoot && claimedRoot !== actualRoot) {
+          mismatched.push({
+            claimed_domain: claimedMatch[1],
+            actual_domain: actualUrl.hostname,
+            href: actualUrl.href.slice(0, 120),
+          });
+        }
+      } catch {
+        // Ignore unparseable hrefs.
+      }
+    }
+    return mismatched.slice(0, 8);
+  }
+
   function collectQrCandidates(maxCount = 4) {
     const scored = [];
     const seen = new Set();
 
-    const imgs = Array.from(document.querySelectorAll("img"));
-    for (const img of imgs) {
+    for (const img of document.querySelectorAll("img")) {
       const srcUrl = img.currentSrc || img.getAttribute("src") || "";
       if (!srcUrl || seen.has(srcUrl)) {
         continue;
@@ -220,8 +363,7 @@
       });
     }
 
-    const canvases = Array.from(document.querySelectorAll("canvas"));
-    for (const canvas of canvases) {
+    for (const canvas of document.querySelectorAll("canvas")) {
       if (isInsidePhishLensUi(canvas)) {
         continue;
       }
@@ -266,6 +408,7 @@
 
     let hasPassword = false;
     let hasPin = false;
+    let creditCardCount = 0;
     let sensitiveCount = 0;
     let hiddenCount = 0;
 
@@ -275,69 +418,74 @@
         hiddenCount += 1;
         continue;
       }
-      if (t === "password") {
+      const kind = classifySensitiveField(input);
+      if (kind === "password") {
         hasPassword = true;
-      }
-      if (isSensitivePinOrPasswordInput(input)) {
         sensitiveCount += 1;
-        if (t !== "password") {
-          hasPin = true;
-        }
+      } else if (kind === "pin-otp") {
+        hasPin = true;
+        sensitiveCount += 1;
+      } else if (kind === "credit-card") {
+        creditCardCount += 1;
+        sensitiveCount += 1;
+      } else if (kind === "email" || kind === "tel" || kind === "upi") {
+        sensitiveCount += 1;
       }
     }
 
+    const currentOrigin = window.location.origin;
     const externalFormActions = [];
     const seenExternalActions = new Set();
-    const currentOrigin = window.location.origin;
-    const recordActionUrl = (rawAction) => {
+    const formsExtracted = [];
+
+    const resolveActionUrl = (rawAction) => {
       const trimmed = (rawAction || "").trim();
-      if (
-        !trimmed ||
-        trimmed.startsWith("#") ||
-        trimmed.toLowerCase().startsWith("javascript:")
-      ) {
-        return;
+      if (!trimmed || trimmed.startsWith("#")) {
+        return { resolvedHref: window.location.href, crossOrigin: false };
+      }
+      if (trimmed.toLowerCase().startsWith("javascript:")) {
+        return { resolvedHref: trimmed, crossOrigin: false };
       }
       try {
         const resolved = new URL(trimmed, window.location.href);
-        if (
+        const crossOrigin =
           resolved.origin !== currentOrigin &&
-          (resolved.protocol === "http:" || resolved.protocol === "https:") &&
-          !seenExternalActions.has(resolved.href)
-        ) {
+          (resolved.protocol === "http:" || resolved.protocol === "https:");
+        if (crossOrigin && !seenExternalActions.has(resolved.href)) {
           seenExternalActions.add(resolved.href);
           externalFormActions.push(resolved.href);
         }
+        return { resolvedHref: resolved.href, crossOrigin };
       } catch {
-        // Ignore unparseable form action strings.
+        return { resolvedHref: trimmed, crossOrigin: false };
       }
     };
 
-    for (const form of forms) {
-      recordActionUrl(form.getAttribute("action"));
-    }
+    forms.slice(0, 15).forEach((form, index) => {
+      const rawAction = form.getAttribute("action") || "";
+      const { resolvedHref, crossOrigin } = resolveActionUrl(rawAction);
+      const method = (form.getAttribute("method") || "GET").toUpperCase();
+      const formInputs = Array.from(form.querySelectorAll("input"));
+      const sensitiveTypes = Array.from(
+        new Set(formInputs.map(classifySensitiveField).filter(Boolean))
+      );
+      formsExtracted.push({
+        index: index + 1,
+        action: resolvedHref.slice(0, 160),
+        method,
+        cross_origin: crossOrigin,
+        input_count: formInputs.length,
+        sensitive_fields: sensitiveTypes,
+      });
+    });
+
     for (const actionEl of document.querySelectorAll("button[formaction], input[formaction]")) {
-      recordActionUrl(actionEl.getAttribute("formaction"));
+      resolveActionUrl(actionEl.getAttribute("formaction"));
     }
 
-    let externalIframeCount = 0;
-    for (const frame of document.querySelectorAll("iframe[src]")) {
-      const rawSrc = (frame.getAttribute("src") || "").trim();
-      if (!rawSrc || rawSrc.startsWith("about:") || rawSrc.startsWith("javascript:")) {
-        continue;
-      }
-      try {
-        const resolved = new URL(rawSrc, window.location.href);
-        if (
-          resolved.origin !== currentOrigin &&
-          (resolved.protocol === "http:" || resolved.protocol === "https:")
-        ) {
-          externalIframeCount += 1;
-        }
-      } catch {
-        // Ignore unparseable iframe src.
-      }
-    }
+    const { externalIframeCount, hiddenIframes } = inspectHiddenIframes();
+    const obfuscatedScriptCount = inspectObfuscatedScripts();
+    const mismatchedLinks = inspectMismatchedLinks();
 
     const bodyText =
       document.body && typeof document.body.innerText === "string"
@@ -346,30 +494,54 @@
     const combinedLower = `${document.title || ""} ${bodyText}`.toLowerCase();
     const matchedUrgency = URGENCY_TERMS.filter((term) => combinedLower.includes(term));
 
-    const upiLinks = Array.from(document.querySelectorAll('a[href^="upi://"], form[action^="upi://"]'))
+    const upiLinks = Array.from(
+      document.querySelectorAll('a[href^="upi://"], form[action^="upi://"]')
+    )
       .map((el) => el.getAttribute("href") || el.getAttribute("action") || "")
       .filter(Boolean)
       .slice(0, 5);
-    const hasUpiInput = inputs.some((input) =>
-      UPI_FIELD_RE.test(normalizeFieldDescriptor(`${input.name} ${input.id} ${input.placeholder}`))
-    );
+    const hasUpiInput = inputs.some((input) => UPI_FIELD_RE.test(getFieldDescriptor(input)));
     const hasUpiForm = upiLinks.length > 0 || hasUpiInput || UPI_TEXT_RE.test(bodyText);
+
+    const queryParams = extractQueryParams(window.location.href);
+    const domSignature = [
+      window.location.href,
+      forms.length,
+      inputs.length,
+      hiddenIframes.length,
+      obfuscatedScriptCount,
+      mismatchedLinks.length,
+      externalFormActions.length,
+    ].join("|");
 
     return {
       url: window.location.href,
+      domain: window.location.hostname || "local-file",
+      protocol: window.location.protocol,
       title: document.title || "",
+      query_params: queryParams,
+      forms_extracted: formsExtracted,
+      dom_signals: {
+        hidden_iframes: hiddenIframes,
+        obfuscated_script_count: obfuscatedScriptCount,
+        mismatched_links: mismatchedLinks,
+      },
       features: {
         has_password_input: hasPassword,
         has_password_field: hasPassword ? 1 : 0,
         has_pin_input: hasPin,
         has_upi_form: hasUpiForm,
         upi_links: upiLinks,
+        credit_card_input_count: creditCardCount,
         sensitive_input_count: sensitiveCount,
         form_count: forms.length,
         cross_origin_form_count: externalFormActions.length,
         submit_control_count: buttons.filter(isSubmitControl).length,
         external_form_actions: externalFormActions.slice(0, 5),
         external_iframe_count: externalIframeCount,
+        hidden_iframe_count: hiddenIframes.length,
+        obfuscated_script_count: obfuscatedScriptCount,
+        mismatched_link_count: mismatchedLinks.length,
         suspicious_keywords: matchedUrgency,
         suspicious_keywords_count: matchedUrgency.length,
         urgency_score_hint: matchedUrgency.length,
@@ -378,6 +550,7 @@
         text_sample: bodyText.slice(0, 800),
       },
       qrCandidates: collectQrCandidates(4),
+      _domSignature: domSignature,
     };
   }
 
@@ -416,7 +589,7 @@
         if (isInsidePhishLensUi(el)) {
           continue;
         }
-        if (isSubmitControl(el) || isSensitivePinOrPasswordInput(el)) {
+        if (isSubmitControl(el) || isLockableSensitiveInput(el)) {
           if (!originalDisabledMap.has(el)) {
             originalDisabledMap.set(el, Boolean(el.disabled));
           }
@@ -429,8 +602,8 @@
           count += 1;
         }
       }
-      if (state.observer) {
-        state.observer.takeRecords();
+      if (state.lockObserver) {
+        state.lockObserver.takeRecords();
       }
     } finally {
       state.lockingInProgress = false;
@@ -449,11 +622,11 @@
     }
   }
 
-  function startMutationGuard() {
-    if (state.observer || !document.documentElement) {
+  function startLockMutationGuard() {
+    if (state.lockObserver || !document.documentElement) {
       return;
     }
-    state.observer = new MutationObserver((mutations) => {
+    state.lockObserver = new MutationObserver((mutations) => {
       if (!state.locked || state.lockingInProgress) {
         return;
       }
@@ -462,7 +635,7 @@
         lockSensitiveControls();
       }
     });
-    state.observer.observe(document.documentElement, {
+    state.lockObserver.observe(document.documentElement, {
       childList: true,
       subtree: true,
       attributes: true,
@@ -470,695 +643,19 @@
     });
   }
 
-  function stopMutationGuard() {
-    if (state.observer) {
-      state.observer.disconnect();
-      state.observer = null;
+  function stopLockMutationGuard() {
+    if (state.lockObserver) {
+      state.lockObserver.disconnect();
+      state.lockObserver = null;
     }
   }
 
-  function removeShieldOverlay() {
-    const host = document.getElementById(SHIELD_HOST_ID);
-    if (host) {
-      host.remove();
+  function handleRelock() {
+    state.overriddenForUrl = null;
+    void safeSendMessage({ type: "PHISHLENS_CLEAR_TAB_BYPASS" });
+    if (state.lastAssessment) {
+      applyAssessment(state.lastAssessment);
     }
-  }
-
-  function removeSuspiciousBanner() {
-    const banner = document.getElementById(WARNING_BANNER_ID);
-    if (banner) {
-      banner.remove();
-    }
-  }
-
-  function removeOverridePill() {
-    const pill = document.getElementById(OVERRIDE_PILL_ID);
-    if (pill) {
-      pill.remove();
-    }
-  }
-
-  function mountSuspiciousBanner(assessment) {
-    if (
-      document.getElementById(WARNING_BANNER_ID) ||
-      state.dismissedWarningForUrl === window.location.href
-    ) {
-      return;
-    }
-    const mountTarget = document.body || document.documentElement;
-    if (!mountTarget) {
-      return;
-    }
-    const host = document.createElement("div");
-    host.id = WARNING_BANNER_ID;
-    const shadow = host.attachShadow({ mode: "open" });
-
-    const style = document.createElement("style");
-    style.textContent = `
-      :host { all: initial; }
-      .banner {
-        position: fixed;
-        top: 14px;
-        right: 14px;
-        z-index: 2147483645;
-        width: min(360px, calc(100vw - 28px));
-        padding: 12px 14px;
-        border-radius: 13px;
-        background: rgba(13, 18, 32, 0.96);
-        border: 1px solid rgba(245, 158, 11, 0.65);
-        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
-        color: #F8FAFC;
-        font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        backdrop-filter: blur(10px);
-      }
-      .top {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 6px;
-      }
-      .badge {
-        font: 800 10.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        letter-spacing: 0.06em;
-        color: #FDE68A;
-      }
-      .close {
-        background: none;
-        border: none;
-        color: #94A3B8;
-        cursor: pointer;
-        font-size: 16px;
-        line-height: 1;
-        padding: 0 2px;
-      }
-      .msg {
-        margin: 0;
-        color: #E2E8F0;
-        font-size: 11.8px;
-      }
-    `;
-
-    const banner = document.createElement("div");
-    banner.className = "banner";
-    banner.setAttribute("role", "status");
-
-    const top = document.createElement("div");
-    top.className = "top";
-
-    const badge = document.createElement("span");
-    badge.className = "badge";
-    badge.textContent = `PHISHLENS CAUTION · ${assessment.risk_score ?? 40}/100`;
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "close";
-    closeBtn.setAttribute("aria-label", "Dismiss warning");
-    closeBtn.textContent = "×";
-    closeBtn.addEventListener("click", (event) => {
-      if (!event.isTrusted) {
-        return;
-      }
-      state.dismissedWarningForUrl = window.location.href;
-      host.remove();
-    });
-
-    const msg = document.createElement("p");
-    msg.className = "msg";
-    msg.textContent =
-      assessment.summary ||
-      "Suspicious signals detected. Open the PhishLens AI toolbar popup to inspect flags.";
-
-    top.append(badge, closeBtn);
-    banner.append(top, msg);
-    shadow.append(style, banner);
-    mountTarget.appendChild(host);
-  }
-
-  function mountOverrideStatusPill() {
-    if (document.getElementById(OVERRIDE_PILL_ID) || !document.body) {
-      return;
-    }
-    const pillHost = document.createElement("div");
-    pillHost.id = OVERRIDE_PILL_ID;
-    const shadow = pillHost.attachShadow({ mode: "open" });
-
-    const style = document.createElement("style");
-    style.textContent = `
-      .pill {
-        position: fixed;
-        right: 16px;
-        bottom: 16px;
-        z-index: 2147483646;
-        display: inline-flex;
-        align-items: center;
-        gap: 9px;
-        padding: 8px 12px;
-        border-radius: 999px;
-        background: rgba(11, 17, 32, 0.96);
-        border: 1px solid rgba(245, 158, 11, 0.55);
-        color: #FDE68A;
-        font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-        backdrop-filter: blur(8px);
-      }
-      .dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: #F59E0B;
-        box-shadow: 0 0 8px #F59E0B;
-      }
-      .relock {
-        background: rgba(239, 68, 68, 0.22);
-        border: 1px solid rgba(248, 113, 113, 0.5);
-        color: #FECACA;
-        border-radius: 999px;
-        padding: 4px 9px;
-        font-size: 11px;
-        font-weight: 700;
-        cursor: pointer;
-      }
-      .relock:hover {
-        background: rgba(239, 68, 68, 0.36);
-      }
-      .close {
-        background: none;
-        border: none;
-        color: #94A3B8;
-        cursor: pointer;
-        font-size: 15px;
-        padding: 0 2px;
-      }
-    `;
-    const pill = document.createElement("div");
-    pill.className = "pill";
-
-    const dot = document.createElement("span");
-    dot.className = "dot";
-
-    const label = document.createElement("span");
-    label.textContent = "PhishLens Overridden · Unlocked";
-
-    const relockBtn = document.createElement("button");
-    relockBtn.className = "relock";
-    relockBtn.type = "button";
-    relockBtn.textContent = "Re-Lock";
-    relockBtn.addEventListener("click", (event) => {
-      if (!event.isTrusted) {
-        return;
-      }
-      state.overriddenForUrl = null;
-      pillHost.remove();
-      if (state.lastAssessment) {
-        applyAssessment(state.lastAssessment);
-      }
-    });
-
-    const closeBtn = document.createElement("button");
-    closeBtn.className = "close";
-    closeBtn.type = "button";
-    closeBtn.setAttribute("aria-label", "Dismiss status");
-    closeBtn.textContent = "×";
-    closeBtn.addEventListener("click", () => pillHost.remove());
-
-    pill.append(dot, label, relockBtn, closeBtn);
-    shadow.append(style, pill);
-    document.body.appendChild(pillHost);
-  }
-
-  function createSvgShieldIcon() {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "30");
-    svg.setAttribute("height", "30");
-    svg.setAttribute("fill", "none");
-
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute(
-      "d",
-      "M12 2.5L4.5 5.6V11.4C4.5 16.3 7.7 20.8 12 22C16.3 20.8 19.5 16.3 19.5 11.4V5.6L12 2.5Z"
-    );
-    path.setAttribute("stroke", "#FCA5A5");
-    path.setAttribute("stroke-width", "1.8");
-    path.setAttribute("fill", "rgba(239, 68, 68, 0.24)");
-
-    const line = document.createElementNS(ns, "path");
-    line.setAttribute("d", "M12 8V12.5M12 15.8H12.01");
-    line.setAttribute("stroke", "#FFFFFF");
-    line.setAttribute("stroke-width", "2.1");
-    line.setAttribute("stroke-linecap", "round");
-
-    svg.append(path, line);
-    return svg;
-  }
-
-  function mountCriticalOverlay(assessment, lockedCount) {
-    removeShieldOverlay();
-    removeSuspiciousBanner();
-    removeOverridePill();
-    const mountTarget = document.body || document.documentElement;
-    if (!mountTarget) {
-      return;
-    }
-
-    const host = document.createElement("div");
-    host.id = SHIELD_HOST_ID;
-    const shadow = host.attachShadow({ mode: "open" });
-
-    const style = document.createElement("style");
-    style.textContent = `
-      :host {
-        all: initial;
-      }
-      .backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: 2147483647;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-        background:
-          radial-gradient(circle at 50% 20%, rgba(220, 38, 38, 0.40), rgba(14, 4, 9, 0.95) 66%),
-          repeating-linear-gradient(0deg, rgba(255,255,255,0.015) 0px, rgba(255,255,255,0.015) 1px, transparent 1px, transparent 4px);
-        backdrop-filter: blur(14px);
-        -webkit-backdrop-filter: blur(14px);
-        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-        color: #F8FAFC;
-        box-sizing: border-box;
-      }
-      .card {
-        position: relative;
-        width: min(580px, 100%);
-        max-height: calc(100vh - 32px);
-        overflow-y: auto;
-        background: linear-gradient(180deg, rgba(24, 12, 20, 0.97) 0%, rgba(11, 14, 24, 0.98) 100%);
-        border: 1px solid rgba(239, 68, 68, 0.65);
-        border-radius: 18px;
-        padding: 24px;
-        box-shadow: 0 28px 80px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(248, 113, 113, 0.2), 0 0 48px rgba(239, 68, 68, 0.24);
-        box-sizing: border-box;
-        overflow-x: hidden;
-      }
-      .card::before {
-        content: "";
-        position: absolute;
-        top: 0;
-        left: 0;
-        right: 0;
-        height: 3px;
-        background: linear-gradient(90deg, #F97316, #EF4444, #F43F5E);
-      }
-      .header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 14px;
-        margin-bottom: 14px;
-      }
-      .brand {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-      }
-      .icon-wrap {
-        width: 48px;
-        height: 48px;
-        border-radius: 13px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: rgba(239, 68, 68, 0.2);
-        border: 1px solid rgba(248, 113, 113, 0.5);
-        box-shadow: 0 0 22px rgba(239, 68, 68, 0.25);
-        flex-shrink: 0;
-      }
-      .eyebrow {
-        font: 800 10.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        letter-spacing: 0.12em;
-        text-transform: uppercase;
-        color: #FCA5A5;
-        margin-bottom: 4px;
-      }
-      .title {
-        font-size: 19px;
-        font-weight: 800;
-        letter-spacing: -0.01em;
-        color: #FFFFFF;
-        margin: 0;
-      }
-      .score-pill {
-        flex-shrink: 0;
-        padding: 8px 13px;
-        border-radius: 999px;
-        background: rgba(239, 68, 68, 0.22);
-        border: 1px solid rgba(248, 113, 113, 0.65);
-        color: #FECACA;
-        font: 800 12.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      }
-      .summary {
-        margin: 0 0 14px;
-        font-size: 13.5px;
-        line-height: 1.5;
-        color: #E2E8F0;
-      }
-      .telemetry-grid {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 8px;
-        margin-bottom: 14px;
-      }
-      .telemetry-cell {
-        padding: 8px 10px;
-        border-radius: 10px;
-        background: rgba(30, 41, 59, 0.55);
-        border: 1px solid rgba(148, 163, 184, 0.2);
-      }
-      .telemetry-cell.lock {
-        background: rgba(127, 29, 29, 0.28);
-        border-color: rgba(248, 113, 113, 0.42);
-      }
-      .cell-label {
-        display: block;
-        font: 700 9.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        letter-spacing: 0.08em;
-        color: #94A3B8;
-        margin-bottom: 4px;
-      }
-      .cell-value {
-        display: block;
-        font-size: 12px;
-        font-weight: 700;
-        color: #F8FAFC;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .telemetry-cell.lock .cell-value {
-        color: #FECACA;
-      }
-      .flags-list {
-        list-style: none;
-        padding: 0;
-        margin: 0 0 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        max-height: 164px;
-        overflow-y: auto;
-      }
-      .flag-item {
-        padding: 9px 12px;
-        border-radius: 10px;
-        background: rgba(127, 29, 29, 0.26);
-        border: 1px solid rgba(248, 113, 113, 0.3);
-        border-left: 3px solid #EF4444;
-        font-size: 12.5px;
-        line-height: 1.4;
-      }
-      .flag-title {
-        font-weight: 700;
-        color: #FEE2E2;
-        display: block;
-      }
-      .flag-detail {
-        color: #CBD5E1;
-        font-size: 12px;
-      }
-      .ack-box {
-        display: flex;
-        align-items: flex-start;
-        gap: 10px;
-        padding: 12px;
-        border-radius: 11px;
-        background: rgba(30, 41, 59, 0.62);
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        margin-bottom: 14px;
-        cursor: pointer;
-        font-size: 12.5px;
-        line-height: 1.45;
-        color: #E2E8F0;
-        transition: border-color 0.16s ease;
-      }
-      .ack-box:hover {
-        border-color: rgba(248, 113, 113, 0.55);
-      }
-      .ack-box.shake {
-        border-color: #EF4444;
-        box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35);
-      }
-      .ack-box input {
-        margin-top: 2px;
-        width: 16px;
-        height: 16px;
-        accent-color: #EF4444;
-        cursor: pointer;
-        flex-shrink: 0;
-      }
-      .actions {
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 10px;
-      }
-      .btn {
-        border-radius: 10px;
-        padding: 10px 16px;
-        font-size: 13px;
-        font-weight: 700;
-        cursor: pointer;
-        border: 1px solid transparent;
-        transition: all 0.16s ease;
-      }
-      .btn-safe {
-        background: linear-gradient(135deg, #EF4444, #DC2626);
-        color: #FFFFFF;
-        box-shadow: 0 6px 20px rgba(220, 38, 38, 0.38);
-      }
-      .btn-safe:hover {
-        filter: brightness(1.08);
-      }
-      .btn-override {
-        background: rgba(51, 65, 85, 0.55);
-        border-color: rgba(148, 163, 184, 0.32);
-        color: #94A3B8;
-      }
-      .btn-override[data-ready="true"] {
-        background: rgba(245, 158, 11, 0.2);
-        border-color: rgba(251, 191, 36, 0.72);
-        color: #FDE68A;
-      }
-      .btn-override[data-ready="true"]:hover {
-        background: rgba(245, 158, 11, 0.32);
-      }
-      .btn-override[aria-disabled="true"] {
-        opacity: 0.65;
-        cursor: not-allowed;
-      }
-      .hint {
-        margin: 8px 0 0;
-        font-size: 11.5px;
-        color: #FCA5A5;
-        min-height: 16px;
-        text-align: right;
-      }
-    `;
-
-    const backdrop = document.createElement("div");
-    backdrop.className = "backdrop";
-    backdrop.setAttribute("role", "dialog");
-    backdrop.setAttribute("aria-modal", "true");
-    backdrop.setAttribute("aria-labelledby", "phishlens-shield-title");
-
-    const card = document.createElement("div");
-    card.className = "card";
-
-    const header = document.createElement("div");
-    header.className = "header";
-
-    const brand = document.createElement("div");
-    brand.className = "brand";
-
-    const iconWrap = document.createElement("div");
-    iconWrap.className = "icon-wrap";
-    iconWrap.appendChild(createSvgShieldIcon());
-
-    const titleWrap = document.createElement("div");
-    const eyebrow = document.createElement("div");
-    eyebrow.className = "eyebrow";
-    eyebrow.textContent = "PHISHLENS AI · ACTIVE SHIELD";
-
-    const title = document.createElement("h2");
-    title.className = "title";
-    title.id = "phishlens-shield-title";
-    title.textContent = "Critical Phishing Threat Detected";
-
-    titleWrap.append(eyebrow, title);
-    brand.append(iconWrap, titleWrap);
-
-    const scorePill = document.createElement("div");
-    scorePill.className = "score-pill";
-    scorePill.textContent = `${assessment.risk_score ?? 90}/100 CRITICAL`;
-
-    header.append(brand, scorePill);
-
-    const summary = document.createElement("p");
-    summary.className = "summary";
-    summary.textContent =
-      assessment.summary ||
-      "PhishLens AI blocked form submission and PIN/password inputs on this page to protect your credentials.";
-
-    const telemetryGrid = document.createElement("div");
-    telemetryGrid.className = "telemetry-grid";
-
-    const mkCell = (labelText, valText, extraClass = "") => {
-      const cell = document.createElement("div");
-      cell.className = extraClass ? `telemetry-cell ${extraClass}` : "telemetry-cell";
-      const lbl = document.createElement("span");
-      lbl.className = "cell-label";
-      lbl.textContent = labelText;
-      const val = document.createElement("span");
-      val.className = "cell-value";
-      val.textContent = valText;
-      cell.append(lbl, val);
-      return cell;
-    };
-
-    telemetryGrid.append(
-      mkCell("TARGET", assessment.domain || window.location.hostname || "local-file"),
-      mkCell("LOCKED INPUTS", `${lockedCount} Submit / PIN`, "lock"),
-      mkCell("ENGINE", assessment.ml_status === "online" ? "ML Verified" : "Local Guard")
-    );
-
-    const flagsList = document.createElement("ul");
-    flagsList.className = "flags-list";
-    const flags = Array.isArray(assessment.flags) ? assessment.flags : [];
-    if (flags.length > 0) {
-      for (const flag of flags) {
-        const li = document.createElement("li");
-        li.className = "flag-item";
-        const fTitle = document.createElement("span");
-        fTitle.className = "flag-title";
-        fTitle.textContent = flag.title || String(flag);
-        li.appendChild(fTitle);
-        if (flag.detail) {
-          const fDetail = document.createElement("span");
-          fDetail.className = "flag-detail";
-          fDetail.textContent = flag.detail;
-          li.appendChild(fDetail);
-        }
-        flagsList.appendChild(li);
-      }
-    } else {
-      const li = document.createElement("li");
-      li.className = "flag-item";
-      const fTitle = document.createElement("span");
-      fTitle.className = "flag-title";
-      fTitle.textContent = "High-Risk Phishing Pattern Intercepted";
-      li.appendChild(fTitle);
-      flagsList.appendChild(li);
-    }
-
-    const ackLabel = document.createElement("label");
-    ackLabel.className = "ack-box";
-
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.id = "phishlens-ack-checkbox";
-
-    const ackText = document.createElement("span");
-    ackText.textContent =
-      "I acknowledge this warning, understand my PIN or credentials may be stolen, and want to override the lock.";
-
-    ackLabel.append(checkbox, ackText);
-
-    const actions = document.createElement("div");
-    actions.className = "actions";
-
-    const leaveBtn = document.createElement("button");
-    leaveBtn.type = "button";
-    leaveBtn.className = "btn btn-safe";
-    leaveBtn.id = "phishlens-leave-btn";
-    leaveBtn.textContent = "Leave Safely";
-    leaveBtn.addEventListener("click", (event) => {
-      if (!event.isTrusted) {
-        return;
-      }
-      if (window.history.length > 1) {
-        window.history.back();
-      } else {
-        window.location.href = "about:blank";
-      }
-    });
-
-    const overrideBtn = document.createElement("button");
-    overrideBtn.type = "button";
-    overrideBtn.className = "btn btn-override";
-    overrideBtn.id = "phishlens-override-btn";
-    overrideBtn.textContent = "Override & Unlock";
-    overrideBtn.disabled = true;
-    overrideBtn.setAttribute("aria-disabled", "true");
-    overrideBtn.setAttribute("data-ready", "false");
-
-    const hint = document.createElement("p");
-    hint.className = "hint";
-    hint.id = "phishlens-override-hint";
-    hint.textContent = "Check the confirmation box above to enable Override & Unlock.";
-
-    checkbox.addEventListener("change", () => {
-      const ready = Boolean(checkbox.checked);
-      overrideBtn.disabled = !ready;
-      overrideBtn.setAttribute("aria-disabled", ready ? "false" : "true");
-      overrideBtn.setAttribute("data-ready", ready ? "true" : "false");
-      if (ready) {
-        ackLabel.classList.remove("shake");
-        hint.textContent = "";
-      } else {
-        hint.textContent = "Check the confirmation box above to enable Override & Unlock.";
-      }
-    });
-
-    overrideBtn.addEventListener("click", async (event) => {
-      if (!event.isTrusted) {
-        return;
-      }
-      if (!checkbox.checked) {
-        ackLabel.classList.add("shake");
-        hint.textContent = "Check the confirmation box above before overriding.";
-        return;
-      }
-
-      overrideBtn.disabled = true;
-      overrideBtn.textContent = "Unlocking...";
-
-      state.locked = false;
-      state.overriddenForUrl = window.location.href;
-      stopMutationGuard();
-      unlockSensitiveControls();
-      removeShieldOverlay();
-      mountOverrideStatusPill();
-
-      await safeSendMessage({
-        type: "PHISHLENS_SUBMIT_FEEDBACK",
-        payload: {
-          user_action: "override",
-          source: "overlay",
-          url: window.location.href,
-          verdict: assessment.verdict,
-          risk_score: assessment.risk_score,
-          flags: (assessment.flags || []).map((f) => f.title || String(f)),
-          notes: "User acknowledged warning checkbox and clicked Override & Unlock.",
-        },
-      });
-    });
-
-    actions.append(leaveBtn, overrideBtn);
-    card.append(header, summary, telemetryGrid, flagsList, ackLabel, actions, hint);
-    backdrop.appendChild(card);
-    shadow.append(style, backdrop);
-    mountTarget.appendChild(host);
   }
 
   function applyAssessment(assessment) {
@@ -1167,34 +664,89 @@
     }
     state.lastAssessment = assessment;
 
-    if (state.overriddenForUrl === window.location.href) {
+    if (assessment.protection_paused) {
+      state.locked = false;
+      stopLockMutationGuard();
+      unlockSensitiveControls();
+      warningApi?.removeShieldOverlay();
+      warningApi?.removeSuspiciousBanner();
+      warningApi?.removeOverridePill();
       return;
     }
-    removeOverridePill();
 
-    if (assessment.verdict === "critical") {
-      const alreadyMounted = state.locked && Boolean(document.getElementById(SHIELD_HOST_ID));
+    if (assessment.bypassed || state.overriddenForUrl === window.location.href) {
+      if (state.locked) {
+        state.locked = false;
+        stopLockMutationGuard();
+        unlockSensitiveControls();
+      }
+      warningApi?.removeShieldOverlay();
+      warningApi?.mountOverrideStatusPill({ onRelock: handleRelock });
+      return;
+    }
+    warningApi?.removeOverridePill();
+
+    if (assessment.verdict === "critical" || assessment.risk_level === "HIGH") {
+      const alreadyMounted = Boolean(
+        state.locked &&
+          warningApi &&
+          document.getElementById(warningApi.SHIELD_HOST_ID)
+      );
       state.locked = true;
       const lockedCount = lockSensitiveControls();
-      startMutationGuard();
+      startLockMutationGuard();
       if (!alreadyMounted) {
-        mountCriticalOverlay(assessment, lockedCount);
+        warningApi?.mountCriticalOverlay(assessment, lockedCount, {
+          onGoBackToSafety: () => {
+            if (window.history.length > 1) {
+              window.history.back();
+            } else {
+              void safeSendMessage({ type: "PHISHLENS_CLOSE_UNSAFE_TAB" });
+            }
+          },
+          onProceedAnyway: async () => {
+            state.locked = false;
+            state.overriddenForUrl = window.location.href;
+            stopLockMutationGuard();
+            unlockSensitiveControls();
+            warningApi?.removeShieldOverlay();
+            warningApi?.mountOverrideStatusPill({ onRelock: handleRelock });
+            await safeSendMessage({
+              type: "PHISHLENS_SUBMIT_FEEDBACK",
+              payload: {
+                user_action: "override",
+                source: "overlay",
+                url: window.location.href,
+                verdict: assessment.verdict,
+                risk_score: assessment.risk_score,
+                flags: (assessment.flags || []).map((f) => f.title || String(f)),
+                notes: "User acknowledged risk warning and clicked Proceed Anyway (Unsafe).",
+              },
+            });
+          },
+        });
       }
-    } else if (assessment.verdict === "suspicious") {
+    } else if (assessment.verdict === "suspicious" || assessment.risk_level === "MEDIUM") {
       if (state.locked) {
         state.locked = false;
-        stopMutationGuard();
+        stopLockMutationGuard();
         unlockSensitiveControls();
-        removeShieldOverlay();
+        warningApi?.removeShieldOverlay();
       }
-      mountSuspiciousBanner(assessment);
+      if (state.dismissedWarningForUrl !== window.location.href) {
+        warningApi?.mountSuspiciousBanner(assessment, {
+          onDismiss: () => {
+            state.dismissedWarningForUrl = window.location.href;
+          },
+        });
+      }
     } else {
-      removeSuspiciousBanner();
+      warningApi?.removeSuspiciousBanner();
       if (state.locked) {
         state.locked = false;
-        stopMutationGuard();
+        stopLockMutationGuard();
         unlockSensitiveControls();
-        removeShieldOverlay();
+        warningApi?.removeShieldOverlay();
       }
     }
   }
@@ -1236,7 +788,8 @@
   }
 
   async function scanCurrentPage(forceRefresh = false) {
-    const payload = extractPageFeatures();
+    const { _domSignature, ...payload } = extractPageFeatures();
+    state.lastDomSignature = _domSignature;
     const response = await safeSendMessage({
       type: "PHISHLENS_ANALYZE_PAGE",
       payload,
@@ -1245,6 +798,48 @@
     if (response?.ok && response.assessment) {
       applyAssessment(response.assessment);
     }
+  }
+
+  function nodeContainsSecurityRelevantTag(node) {
+    if (!(node instanceof Element) || isInsidePhishLensUi(node)) {
+      return false;
+    }
+    const tag = node.tagName;
+    if (tag === "FORM" || tag === "INPUT" || tag === "IFRAME" || tag === "SCRIPT" || tag === "A") {
+      return true;
+    }
+    return Boolean(node.querySelector?.("form, input, iframe, script, a[href]"));
+  }
+
+  function startDynamicExtractionObserver() {
+    if (state.domMutationObserver || !document.body) {
+      return;
+    }
+    state.domMutationObserver = new MutationObserver((mutations) => {
+      if (state.dynamicRescanCount >= MAX_DYNAMIC_RESCANS) {
+        return;
+      }
+      const hasRelevantAddition = mutations.some((m) =>
+        Array.from(m.addedNodes).some(nodeContainsSecurityRelevantTag)
+      );
+      if (!hasRelevantAddition) {
+        return;
+      }
+      clearTimeout(state.dynamicDebounceTimer);
+      state.dynamicDebounceTimer = setTimeout(() => {
+        const snapshot = extractPageFeatures();
+        if (snapshot._domSignature === state.lastDomSignature) {
+          return;
+        }
+        state.dynamicRescanCount += 1;
+        void scanCurrentPage(true);
+      }, DYNAMIC_RESCAN_DEBOUNCE_MS);
+    });
+
+    state.domMutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+    });
   }
 
   document.addEventListener("submit", blockSubmitEvent, true);
@@ -1266,7 +861,8 @@
       }
 
       if (message.type === "PHISHLENS_COLLECT_FEATURES") {
-        sendResponse({ ok: true, payload: extractPageFeatures() });
+        const { _domSignature, ...payload } = extractPageFeatures();
+        sendResponse({ ok: true, payload });
         return false;
       }
 
@@ -1297,8 +893,8 @@
     });
   }
 
-  // Trigger initial scan cleanly once content script attaches at document_idle.
   void scanCurrentPage(false);
+  startDynamicExtractionObserver();
 })();
 
-// What we have coded so far: Upgraded Trusted-Types-safe content.js with QR candidate discovery, tactical telemetry grid red overlay, Re-Lock support on override pill, and submit/PIN locking.
+// What we have coded so far: Upgraded content.js extracting URL/query params, forms, hidden iframes, obfuscated scripts, mismatched links, and debounced MutationObserver scans wired to warning.js.

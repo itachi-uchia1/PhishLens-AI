@@ -1,10 +1,13 @@
 /**
  * PhishLens AI — Cyber-HUD Popup Controller.
  *
- * Manages:
- * - Animated 220-degree SVG risk gauge + glowing pointer tip + count-up score readout.
- * - Live Shield view (target strip, mini telemetry chips, signal flags, Confirm Scam / False Alarm).
- * - QR Scanner view (drag-and-drop / file picker / Ctrl+V paste QR decode + active-tab QR sweep).
+ * Message-Passing Contracts (popup.js <-> background.js):
+ * - `PHISHLENS_GET_POPUP_STATE`: Loads risk gauge, collapsible DOM flags & forms, protection state, and QR state.
+ * - `PHISHLENS_SET_PROTECTION`: Enables/disables active protection toggle in chrome.storage.local.
+ * - `PHISHLENS_CAPTURE_VISIBLE_TAB_QR`: Captures visible active tab screenshot and decodes/analyzes any QR code.
+ * - `PHISHLENS_SCAN_QR_DATA_URL`: Decodes uploaded, dropped, or pasted QR image and analyzes URL payloads.
+ * - `PHISHLENS_SCAN_PAGE_QRS`: Sweeps embedded page `<img>` and `<canvas>` elements for QR codes.
+ * - `PHISHLENS_SUBMIT_FEEDBACK`: Sends `confirm_scam` or `false_alarm` to CONFIG.BACKEND_API_URL.
  */
 
 import { clampScore } from "./lib/analyzer.js";
@@ -18,6 +21,8 @@ const GAUGE_ARC_LENGTH = (2 * Math.PI * GAUGE_RADIUS * GAUGE_SWEEP_DEG) / 360;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 const elements = {
+  toggleProtection: document.getElementById("toggle-protection"),
+  protectionLabel: document.getElementById("protection-label"),
   mlStatusPill: document.getElementById("ml-status-pill"),
   mlStatusText: document.getElementById("ml-status-text"),
   btnRescan: document.getElementById("btn-rescan"),
@@ -40,10 +45,15 @@ const elements = {
   chipQrBtn: document.getElementById("chip-qr-btn"),
   flagsCount: document.getElementById("flags-count"),
   flagsList: document.getElementById("flags-list"),
+  formsDetails: document.getElementById("forms-details"),
+  formsCount: document.getElementById("forms-count"),
+  formsList: document.getElementById("forms-list"),
   btnConfirmScam: document.getElementById("btn-confirm-scam"),
   btnFalseAlarm: document.getElementById("btn-false-alarm"),
   feedbackStatus: document.getElementById("feedback-status"),
 
+  btnCaptureScreenQr: document.getElementById("btn-capture-screen-qr"),
+  btnScanPageQrs: document.getElementById("btn-scan-page-qrs"),
   qrDropzone: document.getElementById("qr-dropzone"),
   qrFileInput: document.getElementById("qr-file-input"),
   qrUploadStatus: document.getElementById("qr-upload-status"),
@@ -52,7 +62,6 @@ const elements = {
   qrLatestContent: document.getElementById("qr-latest-content"),
   qrLatestSummary: document.getElementById("qr-latest-summary"),
   btnCopyLatestQr: document.getElementById("btn-copy-latest-qr"),
-  btnScanPageQrs: document.getElementById("btn-scan-page-qrs"),
   pageQrsList: document.getElementById("page-qrs-list"),
 };
 
@@ -60,6 +69,7 @@ const popupState = {
   tabId: null,
   assessment: null,
   unsupported: false,
+  protectionEnabled: true,
   submitting: false,
   displayedScore: 0,
   animFrameId: null,
@@ -67,6 +77,12 @@ const popupState = {
   lastQr: null,
   autoSweptForTab: false,
 };
+
+function getExplicitTabId() {
+  const urlTabIdParam = new URLSearchParams(window.location.search).get("tabId");
+  const parsed = urlTabIdParam ? Number.parseInt(urlTabIdParam, 10) : null;
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
 
 function switchTab(mode) {
   const showQr = mode === "qr";
@@ -109,7 +125,7 @@ function animateScoreValue(targetScore) {
     elements.riskScore.textContent = String(to).padStart(2, "0");
     return;
   }
-  const durationMs = 450;
+  const durationMs = 420;
   const startTs = performance.now();
 
   const tick = (now) => {
@@ -185,7 +201,20 @@ function renderFlags(assessment, unsupported) {
         "clear",
         "SYSTEM",
         "Browser Internal Tab",
-        "Open any website or test-scam.html to inspect live risk flags."
+        "Open any website or test-phishing.html to inspect live risk flags."
+      )
+    );
+    return;
+  }
+
+  if (assessment?.protection_paused) {
+    elements.flagsCount.textContent = "PAUSED";
+    elements.flagsList.appendChild(
+      createFlagCard(
+        "clear",
+        "OFF",
+        "Active Protection Paused",
+        "Flip the header toggle back ON to resume real-time DOM and URL scanning."
       )
     );
     return;
@@ -197,14 +226,14 @@ function renderFlags(assessment, unsupported) {
       createFlagCard(
         "clear",
         "CLEAR",
-        "No Credential / PIN Traps",
-        "No risky password or PIN harvesting forms detected."
+        "No Credential / Card Traps",
+        "No risky password, PIN, or card harvesting forms detected."
       ),
       createFlagCard(
         "clear",
         "CLEAR",
-        "Origin & Urgency Clean",
-        "No brand spoofing or social-engineering cues found."
+        "DOM & Links Clean",
+        "No hidden iframes, obfuscated scripts, or mismatched links found."
       )
     );
     return;
@@ -213,16 +242,73 @@ function renderFlags(assessment, unsupported) {
   elements.flagsCount.textContent = `${flags.length} ${flags.length === 1 ? "FLAG" : "FLAGS"}`;
   for (const flag of flags) {
     const sev = flag.severity === "critical" ? "critical" : "suspicious";
-    const label = sev === "critical" ? "CRIT" : "WARN";
+    const label = sev === "critical" ? "HIGH" : "MED";
     elements.flagsList.appendChild(
       createFlagCard(sev, label, flag.title || "Suspicious Indicator", flag.detail || "")
     );
   }
 }
 
+function renderExtractedForms(assessment, unsupported) {
+  elements.formsList.replaceChildren();
+  const forms = Array.isArray(assessment?.forms_extracted) ? assessment.forms_extracted : [];
+  elements.formsCount.textContent = `${forms.length} ${forms.length === 1 ? "FORM" : "FORMS"}`;
+
+  if (unsupported || forms.length === 0) {
+    const li = document.createElement("li");
+    li.className = "form-card";
+    const body = document.createElement("div");
+    body.className = "flag-body";
+    const title = document.createElement("div");
+    title.className = "flag-detail";
+    title.textContent = unsupported
+      ? "Forms are not inspected on internal browser tabs."
+      : "No HTML <form> elements extracted on this page.";
+    body.appendChild(title);
+    li.appendChild(body);
+    elements.formsList.appendChild(li);
+    return;
+  }
+
+  if (forms.some((f) => f.cross_origin || (f.sensitive_fields && f.sensitive_fields.length > 0))) {
+    elements.formsDetails.open = true;
+  }
+
+  for (const form of forms) {
+    const li = document.createElement("li");
+    li.className = "form-card";
+    li.setAttribute("data-cross-origin", String(Boolean(form.cross_origin)));
+
+    const tag = document.createElement("span");
+    tag.className = "sev-tag";
+    tag.textContent = form.method || "GET";
+
+    const body = document.createElement("div");
+    body.className = "flag-body";
+
+    const title = document.createElement("div");
+    title.className = "flag-title";
+    title.textContent = form.action || "(same-page action)";
+
+    const fieldsText =
+      Array.isArray(form.sensitive_fields) && form.sensitive_fields.length > 0
+        ? `Sensitive fields: ${form.sensitive_fields.join(", ")}`
+        : `Inputs: ${form.input_count ?? 0}`;
+    const originNote = form.cross_origin ? " · CROSS-ORIGIN" : "";
+
+    const detail = document.createElement("div");
+    detail.className = "flag-detail";
+    detail.textContent = `${fieldsText}${originNote}`;
+
+    body.append(title, detail);
+    li.append(tag, body);
+    elements.formsList.appendChild(li);
+  }
+}
+
 function renderMiniTelemetry(assessment, pageQrs, unsupported) {
-  if (unsupported) {
-    elements.chipOrigin.textContent = "SYSTEM";
+  if (unsupported || assessment?.protection_paused) {
+    elements.chipOrigin.textContent = assessment?.protection_paused ? "PAUSED" : "SYSTEM";
     elements.chipOrigin.setAttribute("data-tone", "info");
     elements.chipForms.textContent = "IDLE";
     elements.chipForms.setAttribute("data-tone", "info");
@@ -235,18 +321,25 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
   const flags = Array.isArray(assessment?.flags) ? assessment.flags : [];
   const hasFormLock = verdict === "critical";
   const hasOriginWarn = flags.some((f) =>
-    ["punycode_homograph", "raw_ip_origin", "critical_phish_signature", "suspicious_url_lure"].includes(
-      f.id
-    )
+    [
+      "punycode_homograph",
+      "raw_ip_origin",
+      "critical_phish_signature",
+      "suspicious_url_lure",
+      "url_userinfo_obfuscation",
+    ].includes(f.id)
   );
 
   elements.chipOrigin.textContent = hasOriginWarn ? "FLAGGED" : "VERIFIED";
   elements.chipOrigin.setAttribute("data-tone", hasOriginWarn ? "crit" : "safe");
 
+  const formCount = Array.isArray(assessment?.forms_extracted)
+    ? assessment.forms_extracted.length
+    : 0;
   elements.chipForms.textContent = hasFormLock
     ? "LOCKED"
-    : flags.some((f) => f.id?.includes("pin") || f.id?.includes("credential"))
-      ? "CAUTION"
+    : formCount > 0
+      ? `${formCount} FORM${formCount === 1 ? "" : "S"}`
       : "CLEAR";
   elements.chipForms.setAttribute(
     "data-tone",
@@ -264,9 +357,20 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
   );
 }
 
+function formatVerdictBadgeLabel(verdict) {
+  if (verdict === "critical") {
+    return "DANGEROUS · HIGH";
+  }
+  if (verdict === "suspicious") {
+    return "SUSPICIOUS · MEDIUM";
+  }
+  return "SAFE · LOW";
+}
+
 function formatQrBadgeText(record) {
   if ((record.is_url || record.dangerous_scheme) && record.verdict) {
-    return `${record.verdict.toUpperCase()} (${record.risk_score ?? 0})`;
+    const lvl = record.risk_level || (record.verdict === "critical" ? "HIGH" : record.verdict === "suspicious" ? "MEDIUM" : "LOW");
+    return `${lvl} · ${record.risk_score ?? 0}`;
   }
   return "PLAIN TEXT";
 }
@@ -316,7 +420,7 @@ function renderPageQrsList(records) {
     const empty = document.createElement("li");
     empty.className = "qr-empty-note";
     empty.textContent =
-      "No embedded QR codes cached for this page yet. Click 'Scan Page Images' or drop an image above.";
+      "No embedded QR codes cached yet. Click 'Capture Visible Tab QR', 'Scan Page Images', or drop an image above.";
     elements.pageQrsList.appendChild(empty);
     return;
   }
@@ -374,6 +478,10 @@ function renderTelemetryState(response) {
   popupState.tabId = response?.tabId ?? null;
   popupState.assessment = response?.assessment ?? null;
   popupState.unsupported = Boolean(response?.unsupported);
+  popupState.protectionEnabled = response?.protectionEnabled !== false;
+
+  elements.toggleProtection.checked = popupState.protectionEnabled;
+  elements.protectionLabel.textContent = popupState.protectionEnabled ? "ON" : "OFF";
 
   const assessment = popupState.assessment;
   const verdict = assessment?.verdict || "safe";
@@ -381,8 +489,9 @@ function renderTelemetryState(response) {
 
   const mlStatus = assessment?.ml_status || "idle";
   elements.mlStatusPill.setAttribute("data-state", mlStatus);
-  elements.mlStatusText.textContent =
-    mlStatus === "online"
+  elements.mlStatusText.textContent = !popupState.protectionEnabled
+    ? "PAUSED"
+    : mlStatus === "online"
       ? "ML ONLINE"
       : mlStatus === "offline"
         ? "LOCAL GUARD"
@@ -393,15 +502,22 @@ function renderTelemetryState(response) {
   elements.targetUrl.title = assessment?.url || "";
 
   setGaugeScore(assessment?.risk_score ?? 0);
-  elements.verdictPill.textContent = verdict.toUpperCase();
+  elements.verdictPill.textContent = assessment?.protection_paused
+    ? "PAUSED"
+    : formatVerdictBadgeLabel(verdict);
   elements.verdictSummary.textContent =
     assessment?.summary || "No phishing signals detected on this page.";
 
   const pageQrs = Array.isArray(response?.pageQrs) ? response.pageQrs : [];
   renderFlags(assessment, popupState.unsupported);
+  renderExtractedForms(assessment, popupState.unsupported);
   renderPageQrsList(pageQrs);
   renderMiniTelemetry(assessment, pageQrs, popupState.unsupported);
   renderLastQrCard(response?.lastQr);
+
+  if (response?.bypassed) {
+    setFeedbackStatus("Bypass logged for this tab in chrome.storage.session.", "neutral");
+  }
 
   const disableButtons = popupState.unsupported || !assessment?.url;
   elements.btnConfirmScam.disabled = disableButtons;
@@ -413,11 +529,9 @@ async function loadPopupTelemetry(forceRefresh = false) {
     elements.btnRescan.classList.add("spinning");
   }
   try {
-    const urlTabIdParam = new URLSearchParams(window.location.search).get("tabId");
-    const explicitTabId = urlTabIdParam ? Number.parseInt(urlTabIdParam, 10) : null;
     const response = await chrome.runtime.sendMessage({
       type: "PHISHLENS_GET_POPUP_STATE",
-      tabId: Number.isInteger(explicitTabId) && explicitTabId >= 0 ? explicitTabId : undefined,
+      tabId: getExplicitTabId(),
       forceRefresh,
     });
     if (!response?.ok) {
@@ -432,6 +546,30 @@ async function loadPopupTelemetry(forceRefresh = false) {
     );
   } finally {
     elements.btnRescan.classList.remove("spinning");
+  }
+}
+
+async function handleProtectionToggleChange() {
+  const enabled = Boolean(elements.toggleProtection.checked);
+  elements.toggleProtection.disabled = true;
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "PHISHLENS_SET_PROTECTION",
+      enabled,
+      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : getExplicitTabId(),
+    });
+    if (response?.ok) {
+      await loadPopupTelemetry(false);
+    } else {
+      setFeedbackStatus(response?.error || "Failed to update protection toggle.", "error");
+    }
+  } catch (err) {
+    setFeedbackStatus(
+      err instanceof Error ? err.message : "Failed to toggle protection.",
+      "error"
+    );
+  } finally {
+    elements.toggleProtection.disabled = false;
   }
 }
 
@@ -527,7 +665,7 @@ async function scanQrImageFile(file, sourceLabel = "popup_upload") {
     renderLastQrCard(result.record);
     const badgeTag =
       result.record.is_url || result.record.dangerous_scheme
-        ? result.record.verdict.toUpperCase()
+        ? `${result.record.risk_level || result.record.verdict.toUpperCase()}`
         : "TEXT";
     setQrUploadStatus(
       `Decoded (${badgeTag}) from ${file.name || "image"}.`,
@@ -538,13 +676,39 @@ async function scanQrImageFile(file, sourceLabel = "popup_upload") {
   }
 }
 
+async function triggerVisibleTabQrCapture() {
+  elements.btnCaptureScreenQr.disabled = true;
+  elements.btnCaptureScreenQr.textContent = "Capturing...";
+  setQrUploadStatus("Capturing visible tab screenshot for QR codes...", "neutral");
+  try {
+    const result = await chrome.runtime.sendMessage({
+      type: "PHISHLENS_CAPTURE_VISIBLE_TAB_QR",
+      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : getExplicitTabId(),
+    });
+    if (!result?.ok || !result.record) {
+      setQrUploadStatus(result?.error || "No QR code detected on the visible screen.", "error");
+      return;
+    }
+    renderLastQrCard(result.record);
+    setQrUploadStatus(
+      `Captured & decoded (${result.record.risk_level || "TEXT"}) from active tab!`,
+      "ok"
+    );
+  } catch (err) {
+    setQrUploadStatus(err instanceof Error ? err.message : "Visible tab capture failed.", "error");
+  } finally {
+    elements.btnCaptureScreenQr.disabled = false;
+    elements.btnCaptureScreenQr.textContent = "Capture Visible Tab QR";
+  }
+}
+
 async function triggerActivePageQrSweep() {
   elements.btnScanPageQrs.disabled = true;
   elements.btnScanPageQrs.textContent = "Scanning...";
   try {
     const result = await chrome.runtime.sendMessage({
       type: "PHISHLENS_SCAN_PAGE_QRS",
-      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : undefined,
+      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : getExplicitTabId(),
     });
     if (!result?.ok) {
       setQrUploadStatus(result?.error || "Failed to scan page images.", "error");
@@ -569,6 +733,10 @@ async function triggerActivePageQrSweep() {
 
 initializeGaugeGeometry();
 
+elements.toggleProtection.addEventListener("change", () => {
+  void handleProtectionToggleChange();
+});
+
 elements.tabBtnShield.addEventListener("click", () => switchTab("shield"));
 elements.tabBtnQr.addEventListener("click", () => switchTab("qr"));
 elements.chipQrBtn.addEventListener("click", () => switchTab("qr"));
@@ -583,6 +751,10 @@ elements.btnConfirmScam.addEventListener("click", () => {
 
 elements.btnFalseAlarm.addEventListener("click", () => {
   void handleFeedbackClick("false_alarm", elements.btnFalseAlarm);
+});
+
+elements.btnCaptureScreenQr.addEventListener("click", () => {
+  void triggerVisibleTabQrCapture();
 });
 
 elements.qrDropzone.addEventListener("click", () => {
@@ -646,4 +818,4 @@ elements.btnScanPageQrs.addEventListener("click", () => {
 
 void loadPopupTelemetry(false);
 
-// What we have coded so far: Upgraded popup.js with count-up gauge + orbiting orb indicator, 3-cell telemetry strip, drag/drop/paste QR Lens scanner, and active-page QR sweep.
+// What we have coded so far: Upgraded popup.js with protection toggle switch, LOW/MEDIUM/HIGH badge mapping, collapsible DOM flags & extracted forms, and Capture Visible Tab QR scanning.

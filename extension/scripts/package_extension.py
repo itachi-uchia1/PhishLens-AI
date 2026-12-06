@@ -18,6 +18,7 @@ RUNTIME_FILES = (
     "manifest.json",
     "config.js",
     "background.js",
+    "warning.js",
     "content.js",
     "offscreen.html",
     "offscreen.js",
@@ -29,6 +30,7 @@ RUNTIME_FILES = (
 RUNTIME_DIRS = (
     "assets",
     "lib",
+    "utils",
     "vendor",
 )
 

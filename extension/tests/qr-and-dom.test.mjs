@@ -121,7 +121,15 @@ test("vendored jsQR decodes all 4 test-qr PNG fixtures accurately", () => {
   }
 });
 
-test("test-scam.html and test-qr.html contain expected locking and QR img fixtures", () => {
+test("test-phishing.html, test-scam.html, and test-qr.html contain expected extraction & QR fixtures", () => {
+  const phishingHtml = fs.readFileSync(path.join(TEST_PAGES_DIR, "test-phishing.html"), "utf8");
+  assert.ok(phishingHtml.includes('type="password"'));
+  assert.ok(phishingHtml.includes('type="email"'));
+  assert.ok(phishingHtml.includes('autocomplete="cc-number"'));
+  assert.ok(phishingHtml.includes('type="tel"'));
+  assert.ok(phishingHtml.includes('src="qr-phish.png"'));
+  assert.ok(phishingHtml.includes("<iframe"));
+
   const scamHtml = fs.readFileSync(path.join(TEST_PAGES_DIR, "test-scam.html"), "utf8");
   assert.ok(scamHtml.includes('type="password"'));
   assert.ok(scamHtml.includes('name="pin"'));

@@ -41,8 +41,10 @@ test("manifest.json is valid Manifest V3 and all referenced files exist", () => 
       assert.ok(fs.existsSync(path.join(EXT_ROOT, jsFile)), `Missing content script: ${jsFile}`);
     }
   }
+  assert.ok(manifest.content_scripts[0].js.includes("warning.js"));
+  assert.ok(manifest.content_scripts[0].js.includes("content.js"));
 
-  for (const perm of ["contextMenus", "offscreen", "storage", "activeTab", "scripting"]) {
+  for (const perm of ["contextMenus", "offscreen", "storage", "activeTab", "scripting", "tabs"]) {
     assert.ok(manifest.permissions.includes(perm), `Missing MV3 permission: ${perm}`);
   }
 });
@@ -54,6 +56,7 @@ test("config.js is the ONLY extension file containing environment API URLs", () 
   const extensionRuntimeFiles = [
     "manifest.json",
     "background.js",
+    "warning.js",
     "content.js",
     "popup.html",
     "popup.css",
@@ -62,6 +65,7 @@ test("config.js is the ONLY extension file containing environment API URLs", () 
     "offscreen.js",
     path.join("lib", "analyzer.js"),
     path.join("lib", "heuristics.js"),
+    path.join("utils", "qr-scanner.js"),
   ];
 
   const forbiddenPatterns = [
@@ -82,19 +86,26 @@ test("config.js is the ONLY extension file containing environment API URLs", () 
   }
 });
 
-test("content.js enforces Trusted Types, CSP safety, and clean scrolling CSS", () => {
-  const raw = fs.readFileSync(path.join(EXT_ROOT, "content.js"), "utf8");
-  const codeOnly = raw
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/^\s*\/\/.*$/gm, "");
-  assert.equal(/\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b/i.test(codeOnly), false);
-  assert.equal(/\bfetch\s*\(/i.test(codeOnly), false);
-  assert.equal(/\beval\s*\(|new\s+Function\b/i.test(codeOnly), false);
-  const cardCss = raw.match(/\.card\s*\{[\s\S]*?\}/)?.[0] || "";
+test("content.js and warning.js enforce Trusted Types, CSP safety, and clean scrolling CSS", () => {
+  for (const fileName of ["content.js", "warning.js"]) {
+    const raw = fs.readFileSync(path.join(EXT_ROOT, fileName), "utf8");
+    const codeOnly = raw
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    assert.equal(/\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b/i.test(codeOnly), false);
+    assert.equal(/\bfetch\s*\(/i.test(codeOnly), false);
+    assert.equal(/\beval\s*\(|new\s+Function\b/i.test(codeOnly), false);
+  }
+  const warningRaw = fs.readFileSync(path.join(EXT_ROOT, "warning.js"), "utf8");
+  const cardCss = warningRaw.match(/\.card\s*\{[\s\S]*?\}/)?.[0] || "";
   assert.ok(cardCss.includes("overflow-y: auto;"));
   assert.equal(cardCss.includes("overflow: hidden;"), false);
-  assert.ok(raw.includes("formaction"));
-  assert.ok(raw.includes("phishlens-suspicious-banner"));
+  assert.ok(warningRaw.includes("phishlens-suspicious-banner"));
+
+  const contentRaw = fs.readFileSync(path.join(EXT_ROOT, "content.js"), "utf8");
+  assert.ok(contentRaw.includes("formaction"));
+  assert.ok(contentRaw.includes("forms_extracted"));
+  assert.ok(contentRaw.includes("dom_signals"));
 });
 
 test("runtime message listeners enforce sender.id and extension-page trust boundaries", () => {
@@ -115,6 +126,7 @@ test("every authored extension code file ends with a progress summary comment", 
   const codeFiles = [
     "config.js",
     "background.js",
+    "warning.js",
     "content.js",
     "offscreen.html",
     "offscreen.js",
@@ -123,11 +135,13 @@ test("every authored extension code file ends with a progress summary comment", 
     "popup.js",
     path.join("lib", "analyzer.js"),
     path.join("lib", "heuristics.js"),
+    path.join("utils", "qr-scanner.js"),
     path.join("mocks", "ml-server.mjs"),
     path.join("mocks", "backend-server.mjs"),
     path.join("mocks", "start-mocks.mjs"),
     path.join("scripts", "package_extension.py"),
     path.join("test-pages", "index.html"),
+    path.join("test-pages", "test-phishing.html"),
     path.join("test-pages", "test-scam.html"),
     path.join("test-pages", "test-suspicious.html"),
     path.join("test-pages", "test-safe.html"),

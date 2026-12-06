@@ -28,11 +28,18 @@
             <div class="brand-title">
               PhishLens <span class="brand-ai">AI</span>
             </div>
-            <div class="brand-sub">Neural Defense &amp; QR Lens</div>
+            <div class="brand-sub">MV3 Defense &amp; QR Inspector</div>
           </div>
         </div>
 
         <div class="header-controls">
+          <label class="protection-toggle" title="Enable or pause active protection">
+            <input id="toggle-protection" type="checkbox" checked />
+            <span class="toggle-track">
+              <span class="toggle-thumb"></span>
+            </span>
+            <span id="protection-label" class="toggle-text">ON</span>
+          </label>
           <span id="ml-status-pill" class="telemetry-pill" title="ML engine connection state">
             <span class="pulse-dot"></span>
             <span id="ml-status-text">SCANNING</span>
@@ -44,7 +51,7 @@
             title="Re-scan active tab"
             aria-label="Re-scan active tab"
           >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none">
               <path
                 d="M20 12A8 8 0 1 1 17.66 6.34M20 4V9H15"
                 stroke="currentColor"
@@ -76,7 +83,7 @@
           aria-selected="false"
           aria-controls="panel-qr"
         >
-          <span>QR Scanner</span>
+          <span>Scan QR</span>
           <span id="tab-qr-count" class="tab-badge" hidden>0</span>
         </button>
       </nav>
@@ -106,7 +113,6 @@
                 </linearGradient>
               </defs>
 
-              <!-- Outer segmented radar ticks -->
               <path
                 class="gauge-ticks"
                 d="M 21.6 144.2 A 94 94 0 1 1 198.4 144.2"
@@ -114,8 +120,6 @@
                 stroke-width="2"
                 stroke-dasharray="2 7.5"
               />
-
-              <!-- 220-degree track arc centered at (110, 112), r=80 -->
               <path
                 class="gauge-track"
                 d="M 34.8 139.4 A 80 80 0 1 1 185.2 139.4"
@@ -139,7 +143,7 @@
                 <span id="risk-score" class="score-value">--</span>
                 <span class="score-denom">/100</span>
               </div>
-              <span id="verdict-pill" class="verdict-pill">SCANNING</span>
+              <span id="verdict-pill" class="verdict-pill">SAFE · LOW</span>
             </div>
           </div>
 
@@ -156,20 +160,28 @@
               <span class="mini-label">FORMS</span>
               <span id="chip-forms" class="mini-val">CLEAR</span>
             </div>
-            <button id="chip-qr-btn" class="mini-cell mini-btn" type="button" title="Open QR Scanner tab">
+            <button id="chip-qr-btn" class="mini-cell mini-btn" type="button" title="Open Scan QR tab">
               <span class="mini-label">PAGE QRS</span>
               <span id="chip-qrs" class="mini-val">0 FOUND</span>
             </button>
           </div>
         </section>
 
-        <section class="flags-section" aria-label="Detected threat signals">
-          <div class="section-header">
-            <span class="section-title">SIGNAL ANALYSIS</span>
+        <details id="flags-details" class="accordion-card" open>
+          <summary class="accordion-summary">
+            <span class="section-title">DOM &amp; URL SIGNAL FLAGS</span>
             <span id="flags-count" class="count-badge">0 FLAGS</span>
-          </div>
+          </summary>
           <ul id="flags-list" class="flags-list"></ul>
-        </section>
+        </details>
+
+        <details id="forms-details" class="accordion-card">
+          <summary class="accordion-summary">
+            <span class="section-title">EXTRACTED FORMS</span>
+            <span id="forms-count" class="count-badge">0 FORMS</span>
+          </summary>
+          <ul id="forms-list" class="forms-list"></ul>
+        </details>
 
         <footer class="feedback-footer">
           <div class="feedback-label">Analyst Feedback Loop</div>
@@ -204,12 +216,21 @@
             </button>
           </div>
           <div id="feedback-status" class="feedback-status" role="status" aria-live="polite">
-            Right-click any QR image or switch to QR Scanner to inspect payloads.
+            Use Scan QR tab to capture the screen or upload a QR image.
           </div>
         </footer>
       </main>
 
       <section id="panel-qr" class="tab-panel" hidden role="tabpanel" aria-labelledby="tab-btn-qr">
+        <div class="qr-actions-bar">
+          <button id="btn-capture-screen-qr" class="qr-primary-btn" type="button">
+            Capture Visible Tab QR
+          </button>
+          <button id="btn-scan-page-qrs" class="sweep-btn" type="button">
+            Scan Page Images
+          </button>
+        </div>
+
         <div
           id="qr-dropzone"
           class="qr-dropzone"
@@ -222,7 +243,7 @@
           <span class="reticle bl"></span>
           <span class="reticle br"></span>
 
-          <svg class="qr-drop-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" aria-hidden="true">
+          <svg class="qr-drop-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" aria-hidden="true">
             <path
               d="M4 4H9V9H4V4ZM15 4H20V9H15V4ZM4 15H9V20H4V15ZM15 15H17V17H15V15ZM18 18H20V20H18V18ZM15 19H17V20H15V19ZM19 15H20V17H19V15Z"
               stroke="#38BDF8"
@@ -231,12 +252,12 @@
             />
           </svg>
           <div class="qr-drop-title">Drop, Paste (Ctrl+V), or Browse QR Image</div>
-          <div class="qr-drop-sub">Decodes offline via jsQR &amp; scores URLs with PhishLens ML</div>
+          <div class="qr-drop-sub">Bundled jsQR offline decoder + instant threat check</div>
           <input id="qr-file-input" type="file" accept="image/*" hidden />
         </div>
 
         <div id="qr-upload-status" class="qr-status-bar" aria-live="polite">
-          Ready to scan QR PNG, JPG, SVG, or WebP payloads.
+          Capture the visible screen or upload any QR PNG, JPG, SVG, or WebP.
         </div>
 
         <div id="qr-latest-card" class="qr-result-card" hidden>
@@ -253,9 +274,6 @@
 
         <div class="qr-sweep-header">
           <span class="section-title">EMBEDDED PAGE QRS</span>
-          <button id="btn-scan-page-qrs" class="sweep-btn" type="button">
-            Scan Page Images
-          </button>
         </div>
 
         <ul id="page-qrs-list" class="page-qrs-list"></ul>
@@ -265,4 +283,4 @@
     <script type="module" src="popup.js"></script>
   </body>
 </html>
-<!-- What we have coded so far: Upgraded Cyber-HUD popup.html with precision segmented SVG gauge, 3-cell telemetry strip, and interactive QR Scanner tab (dropzone, paste, and page QR sweep). -->
+<!-- What we have coded so far: Upgraded Cyber-HUD popup.html with protection toggle, collapsible DOM flags & extracted forms, and Capture Visible Tab QR scanner. -->

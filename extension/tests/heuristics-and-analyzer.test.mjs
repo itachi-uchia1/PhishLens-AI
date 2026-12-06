@@ -17,9 +17,12 @@ import {
   normalizeAssessment,
   normalizeFlags,
   parseUpiPayload,
+  resolveRiskLevel,
   resolveVerdict,
 } from "../lib/analyzer.js";
+import { analyzeThreat } from "../background.js";
 import { evaluatePhishingSignals } from "../lib/heuristics.js";
+import { formatQrAlertMessage, inspectQrNavigationTarget } from "../utils/qr-scanner.js";
 
 test("clampScore and resolveVerdict respect boundaries", () => {
   assert.equal(clampScore(-10), 0);
@@ -240,4 +243,49 @@ test("extractUrlFeatures, parseUpiPayload, and UPI form scoring align with Phish
   assert.ok(upiFormScore.risk_score >= 40);
 });
 
-// What we have coded so far: Added heuristics-and-analyzer.test.mjs covering score bounds, allowlists, URL lexical features, UPI QR parsing, and action validation.
+test("analyzeThreat and DOM signal scoring return structured LOW/MEDIUM/HIGH verdicts", async () => {
+  assert.equal(resolveRiskLevel("safe"), "LOW");
+  assert.equal(resolveRiskLevel("suspicious"), "MEDIUM");
+  assert.equal(resolveRiskLevel("critical"), "HIGH");
+
+  const domTrapScore = evaluatePhishingSignals(
+    {
+      url: "https://untrusted-portal.example/verify",
+      features: {
+        has_password_input: true,
+        hidden_iframe_count: 1,
+        obfuscated_script_count: 1,
+        mismatched_link_count: 1,
+      },
+    },
+    CONFIG.THRESHOLDS
+  );
+  assert.equal(domTrapScore.risk_level, "HIGH");
+  assert.equal(domTrapScore.verdict, "critical");
+  assert.ok(domTrapScore.reasons.includes("Hidden Iframe Detected"));
+  assert.ok(domTrapScore.reasons.includes("Obfuscated Script Patterns Detected"));
+  assert.ok(domTrapScore.reasons.includes("Deceptive Link Text vs. Destination Mismatch"));
+
+  const qrCheck = inspectQrNavigationTarget("https://github.com/PhishLens-AI");
+  assert.equal(qrCheck.shouldAnalyze, true);
+  assert.equal(inspectQrNavigationTarget("PLAIN_TOKEN_123").shouldAnalyze, false);
+
+  const alertMsg = formatQrAlertMessage(upiQrRecordHelper());
+  assert.ok(alertMsg.includes("UPI Payee: test@upi"));
+
+  const threatRes = await analyzeThreat({
+    url: "https://www.google.com/",
+    title: "Google",
+    features: {},
+  });
+  assert.equal(threatRes.risk_level, "LOW");
+  assert.equal(threatRes.verdict, "safe");
+});
+
+function upiQrRecordHelper() {
+  return buildQrScanRecord("upi://pay?pa=test@upi&am=100&cu=INR", null, {
+    sourceLabel: "test",
+  });
+}
+
+// What we have coded so far: Added heuristics-and-analyzer.test.mjs covering score bounds, allowlists, URL/DOM/form extraction scoring, analyzeThreat, UPI QR parsing, and action validation.

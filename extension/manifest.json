@@ -4,7 +4,7 @@
   "name": "PhishLens AI",
   "short_name": "PhishLens",
   "version": "1.0.0",
-  "description": "Real-time AI phishing defense with live risk gauge, QR payload scanner, and critical credential-form shield.",
+  "description": "Real-time AI phishing defense with DOM/form extraction, live risk gauge, QR scanner, and Shadow DOM threat shield.",
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none';"
   },
@@ -26,9 +26,10 @@
   "permissions": [
     "activeTab",
     "contextMenus",
-    "storage",
+    "offscreen",
     "scripting",
-    "offscreen"
+    "storage",
+    "tabs"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -43,6 +44,7 @@
         "<all_urls>"
       ],
       "js": [
+        "warning.js",
         "content.js"
       ],
       "run_at": "document_idle",

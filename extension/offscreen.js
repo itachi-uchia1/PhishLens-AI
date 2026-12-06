@@ -6,7 +6,7 @@
  * (with native BarcodeDetector fallback if available).
  */
 
-const MAX_CANVAS_EDGE = 1600;
+const MAX_CANVAS_EDGE = 2400;
 const QUIET_ZONE_PX = 24;
 const IMAGE_LOAD_TIMEOUT_MS = 10000;
 
@@ -94,6 +94,51 @@ async function decodeWithNativeDetector(canvas) {
   }
 }
 
+async function decodeQrTiles(sourceCanvas) {
+  const w = sourceCanvas.width;
+  const h = sourceCanvas.height;
+  if (Math.max(w, h) < 700) {
+    return null;
+  }
+
+  // Scan 2x2 quadrants + centered crop so small QR codes inside full-tab screenshots
+  // get clean local thresholding without dark-mode UI clutter skewing finder patterns.
+  const halfW = Math.round(w * 0.58);
+  const halfH = Math.round(h * 0.58);
+  const regions = [
+    [0, 0, halfW, halfH],
+    [Math.max(0, w - halfW), 0, halfW, halfH],
+    [0, Math.max(0, h - halfH), halfW, halfH],
+    [Math.max(0, w - halfW), Math.max(0, h - halfH), halfW, halfH],
+    [Math.round((w - halfW) / 2), Math.round((h - halfH) / 2), halfW, halfH],
+  ];
+
+  const tileCanvas = document.createElement("canvas");
+  const tileCtx = tileCanvas.getContext("2d", { willReadFrequently: true });
+  if (!tileCtx) {
+    return null;
+  }
+
+  for (const [sx, sy, sw, sh] of regions) {
+    const cw = Math.min(sw, w - sx);
+    const ch = Math.min(sh, h - sy);
+    if (cw <= 32 || ch <= 32) {
+      continue;
+    }
+    tileCanvas.width = cw + QUIET_ZONE_PX * 2;
+    tileCanvas.height = ch + QUIET_ZONE_PX * 2;
+    tileCtx.fillStyle = "#FFFFFF";
+    tileCtx.fillRect(0, 0, tileCanvas.width, tileCanvas.height);
+    tileCtx.drawImage(sourceCanvas, sx, sy, cw, ch, QUIET_ZONE_PX, QUIET_ZONE_PX, cw, ch);
+    const tileImgData = tileCtx.getImageData(0, 0, tileCanvas.width, tileCanvas.height);
+    const decoded = await decodeWithJsQr(tileImgData);
+    if (decoded) {
+      return decoded;
+    }
+  }
+  return null;
+}
+
 async function decodeQrFromDataUrl(dataUrl) {
   const img = await loadImage(dataUrl);
   // Create a dedicated canvas per decode call so concurrent requests never clobber pixels.
@@ -110,7 +155,7 @@ async function decodeQrFromDataUrl(dataUrl) {
     return decoded;
   }
 
-  // Pass 2: upscale small QR thumbnails (e.g., < 260px) to sharpen finder patterns.
+  // Pass 2: upscale small QR thumbnails (e.g., < 320px) to sharpen finder patterns.
   if (Math.max(img.naturalWidth || 0, img.naturalHeight || 0) < 320) {
     imageData = drawPaddedAndExtract(canvas, ctx, img, 2);
     decoded = await decodeWithJsQr(imageData);
@@ -139,7 +184,13 @@ async function decodeQrFromDataUrl(dataUrl) {
     return decoded;
   }
 
-  // Pass 4: Chromium BarcodeDetector fallback if supported on host OS.
+  // Pass 4: overlapping tile regions for full-tab screenshots containing small QR codes.
+  decoded = await decodeQrTiles(canvas);
+  if (decoded) {
+    return decoded;
+  }
+
+  // Pass 5: Chromium BarcodeDetector fallback if supported on host OS.
   decoded = await decodeWithNativeDetector(canvas);
   if (decoded) {
     return decoded;

@@ -117,3 +117,48 @@ Automated record of workspace checkpoints created before, during, and after task
   - `README.md`
   - `docs/STEP_LOG.md`
 
+## ckpt-007 — Pre-edit baseline before full 6-module upgrade
+- **Timestamp (UTC)**: 2026-12-06T12:35:27Z
+- **Mode**: `snapshot`
+- **Status**: `pre-edit`
+- **Snapshot**: `.checkpoints/snapshots/ckpt-007_pre-edit-baseline-before-full-6-modu`
+- **Summary**: Clean ckpt-006 baseline before adding warning.js, captureVisibleTab, DOM extraction upgrades, and test-phishing.html
+- **Changed Files (0)**:
+  - *(none)*
+
+## ckpt-008 — Full 6-module MV3 preproduction upgrade verified
+- **Timestamp (UTC)**: 2026-12-06T12:47:56Z
+- **Mode**: `snapshot`
+- **Status**: `verified`
+- **Snapshot**: `.checkpoints/snapshots/ckpt-008_full-6-module-mv3-preproduction-upgr`
+- **Summary**: Delivered Manifest V3, warning.js Shadow DOM defense, DOM/form/URL extraction, Capture Visible Tab QR scanner, Cyber-HUD popup toggle/accordions, test-phishing.html, 21/21 tests, E2E pass, and validated release ZIP
+- **Changed Files (19)**:
+  - `README.md`
+  - `background.js`
+  - `content.js`
+  - `docs/STEP_LOG.md`
+  - `lib/analyzer.js`
+  - `lib/heuristics.js`
+  - `manifest.json`
+  - `offscreen.js`
+  - `popup.css`
+  - `popup.html`
+  - `popup.js`
+  - `scripts/package_extension.py`
+  - `test-pages/index.html`
+  - `test-pages/test-phishing.html`
+  - `tests/config-and-manifest.test.mjs`
+  - `tests/heuristics-and-analyzer.test.mjs`
+  - `tests/qr-and-dom.test.mjs`
+  - `utils/qr-scanner.js`
+  - `warning.js`
+
+## ckpt-009 — Added verified 5-page pre-production PDF report
+- **Timestamp (UTC)**: 2026-12-06T12:53:24Z
+- **Mode**: `snapshot`
+- **Status**: `verified`
+- **Snapshot**: `.checkpoints/snapshots/ckpt-009_added-verified-5-page-pre-production`
+- **Summary**: Generated PhishLens-AI_PreProduction_Report.pdf inside extension/docs/, visually verified 5 pages, verified 21/21 tests and bit-identical 128927B release ZIP
+- **Changed Files (1)**:
+  - `docs/PhishLens-AI_PreProduction_Report.pdf`
+

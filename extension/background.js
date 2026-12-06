@@ -1,13 +1,22 @@
 /**
- * PhishLens AI — Manifest V3 Background Service Worker.
+ * PhishLens AI — Background Service Worker (Manifest V3).
  *
- * Responsibilities:
- * - Coordinate page scans with CONFIG.ML_API_URL (with offline heuristic fallback).
- * - Persist per-tab risk assessments, detected page QR codes, and latest QR scans in session storage.
- * - Manage extension toolbar badge state across tab switches and navigations.
- * - Register and execute "Scan QR with PhishLens" context menu via offscreen decoder.
- * - Support Popup QR Lens upload/paste decoding and active-tab QR sweeps.
- * - Forward feedback actions ("override", "confirm_scam", "false_alarm") to CONFIG.BACKEND_API_URL.
+ * Message-Passing Contracts:
+ * - content.js -> background.js (`PHISHLENS_ANALYZE_PAGE`):
+ *     Sends extracted URL, query_params, DOM signals, forms_extracted, and qrCandidates.
+ *     background.js runs `analyzeThreat(payload)` and responds with normalized assessment
+ *     AND pushes `PHISHLENS_APPLY_ASSESSMENT` to the tab.
+ * - content.js / warning.js -> background.js (`PHISHLENS_SUBMIT_FEEDBACK` with `user_action: "override"`):
+ *     Logs bypass in `chrome.storage.session` for that tabId and POSTs to CONFIG.BACKEND_API_URL.
+ * - warning.js -> background.js (`PHISHLENS_CLOSE_UNSAFE_TAB`):
+ *     Navigates back/closes tab when user clicks "Go Back to Safety" on a single-entry tab.
+ * - popup.js -> background.js:
+ *     `PHISHLENS_GET_POPUP_STATE`        -> returns active tab assessment, bypass state, protection toggle, page QRs, last QR.
+ *     `PHISHLENS_SET_PROTECTION`         -> persists active protection toggle in chrome.storage.local & updates tabs/badges.
+ *     `PHISHLENS_CAPTURE_VISIBLE_TAB_QR` -> captures visible tab screenshot (`captureVisibleTab`), decodes QR, runs `analyzeThreat`.
+ *     `PHISHLENS_SCAN_QR_DATA_URL`       -> decodes uploaded/pasted QR image and runs `analyzeThreat`.
+ *     `PHISHLENS_SCAN_PAGE_QRS`          -> sweeps active tab `<img>`/`<canvas>` candidates for QR payloads.
+ *     `PHISHLENS_SUBMIT_FEEDBACK`        -> records `confirm_scam` or `false_alarm` to CONFIG.BACKEND_API_URL.
  */
 
 import { CONFIG } from "./config.js";
@@ -20,18 +29,22 @@ import {
   isValidUserAction,
   normalizeAssessment,
   parseUrlSafe,
+  RISK_LEVELS,
 } from "./lib/analyzer.js";
 import { evaluatePhishingSignals } from "./lib/heuristics.js";
+import { formatQrAlertMessage, inspectQrNavigationTarget } from "./utils/qr-scanner.js";
 
 const QR_MENU_ID = "phishlens-scan-qr";
 const OFFSCREEN_PATH = "offscreen.html";
 const SESSION_TAB_PREFIX = "phishlens_tab_";
 const SESSION_PAGE_QRS_PREFIX = "phishlens_page_qrs_";
+const SESSION_BYPASS_PREFIX = "phishlens_bypass_";
 const SESSION_QR_KEY = "phishlens_last_qr";
+const LOCAL_PROTECTION_KEY = "phishlens_protection_enabled";
 
-// In-memory cache + in-flight deduplication to avoid redundant POSTs on rapid events.
 const memoryAssessments = new Map();
 const memoryPageQrs = new Map();
+const memoryBypasses = new Map();
 const inFlightScans = new Map();
 const inFlightQrScans = new Map();
 let offscreenCreatePromise = null;
@@ -46,7 +59,7 @@ function createRequestId(prefix = "pl") {
 
 async function sessionSet(key, value) {
   try {
-    if (chrome.storage?.session) {
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
       await chrome.storage.session.set({ [key]: value });
     }
   } catch {
@@ -56,7 +69,7 @@ async function sessionSet(key, value) {
 
 async function sessionGet(key) {
   try {
-    if (chrome.storage?.session) {
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
       const data = await chrome.storage.session.get(key);
       return data?.[key] ?? null;
     }
@@ -64,6 +77,67 @@ async function sessionGet(key) {
     // Fall through to null.
   }
   return null;
+}
+
+async function getProtectionEnabled() {
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      const data = await chrome.storage.local.get(LOCAL_PROTECTION_KEY);
+      if (typeof data?.[LOCAL_PROTECTION_KEY] === "boolean") {
+        return data[LOCAL_PROTECTION_KEY];
+      }
+    }
+  } catch {
+    // Default enabled when storage is unavailable.
+  }
+  return true;
+}
+
+async function setProtectionEnabled(enabled) {
+  const normalized = Boolean(enabled);
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await chrome.storage.local.set({ [LOCAL_PROTECTION_KEY]: normalized });
+    }
+  } catch {
+    // Ignore storage write failures.
+  }
+  return normalized;
+}
+
+async function saveTabBypass(tabId, url) {
+  if (!Number.isInteger(tabId) || tabId < 0 || !url) {
+    return;
+  }
+  const entry = { url, bypassed_at: new Date().toISOString() };
+  memoryBypasses.set(tabId, entry);
+  await sessionSet(`${SESSION_BYPASS_PREFIX}${tabId}`, entry);
+}
+
+async function getTabBypass(tabId) {
+  if (!Number.isInteger(tabId) || tabId < 0) {
+    return null;
+  }
+  const inMem = memoryBypasses.get(tabId);
+  if (inMem) {
+    return inMem;
+  }
+  const stored = await sessionGet(`${SESSION_BYPASS_PREFIX}${tabId}`);
+  if (stored) {
+    memoryBypasses.set(tabId, stored);
+  }
+  return stored;
+}
+
+async function clearTabBypass(tabId) {
+  memoryBypasses.delete(tabId);
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      await chrome.storage.session.remove(`${SESSION_BYPASS_PREFIX}${tabId}`);
+    }
+  } catch {
+    // Ignore cleanup errors.
+  }
 }
 
 async function saveTabAssessment(tabId, assessment) {
@@ -117,12 +191,15 @@ async function getTabPageQrs(tabId) {
 async function clearTabState(tabId) {
   memoryAssessments.delete(tabId);
   memoryPageQrs.delete(tabId);
+  memoryBypasses.delete(tabId);
+  inFlightScans.delete(tabId);
   inFlightQrScans.delete(tabId);
   try {
-    if (chrome.storage?.session) {
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
       await chrome.storage.session.remove([
         `${SESSION_TAB_PREFIX}${tabId}`,
         `${SESSION_PAGE_QRS_PREFIX}${tabId}`,
+        `${SESSION_BYPASS_PREFIX}${tabId}`,
       ]);
     }
   } catch {
@@ -130,11 +207,20 @@ async function clearTabState(tabId) {
   }
 }
 
-async function updateBadge(tabId, verdict, qrCount = 0) {
-  if (!Number.isInteger(tabId) || tabId < 0) {
+async function updateBadge(tabId, verdict, qrCount = 0, protectionEnabled = true) {
+  if (!Number.isInteger(tabId) || tabId < 0 || typeof chrome === "undefined" || !chrome.action) {
     return;
   }
   try {
+    if (!protectionEnabled) {
+      await chrome.action.setBadgeText({ tabId, text: "OFF" });
+      await chrome.action.setBadgeBackgroundColor({ tabId, color: "#475569" });
+      if (chrome.action.setBadgeTextColor) {
+        await chrome.action.setBadgeTextColor({ tabId, color: "#F8FAFC" });
+      }
+      return;
+    }
+
     if (verdict === "critical") {
       await chrome.action.setBadgeText({ tabId, text: "!" });
       await chrome.action.setBadgeBackgroundColor({ tabId, color: "#EF4444" });
@@ -200,47 +286,83 @@ async function postJsonWithTimeout(url, body, timeoutMs = CONFIG.REQUEST_TIMEOUT
 }
 
 /**
- * Send a page or QR scan payload to CONFIG.ML_API_URL, falling back deterministically
- * to local heuristics if the ML service is unreachable so protection never fails open.
+ * Modular threat evaluation entrypoint for URLs, DOM signals, extracted forms, and QR payloads.
+ * Posts structured telemetry to CONFIG.ML_API_URL and falls back deterministically to local
+ * heuristics (`evaluatePhishingSignals`) if the ML endpoint is unreachable.
+ *
+ * @param {object} payload
+ * @returns {Promise<object>} Normalized assessment with `risk_level` ("LOW"|"MEDIUM"|"HIGH"),
+ *   `risk_score` (0..100), `verdict`, `reasons`, and `flags`.
  */
-async function evaluateWithMlOrFallback(scanPayload) {
+export async function analyzeThreat(payload) {
+  const safePayload = payload && typeof payload === "object" ? payload : {};
+  const targetUrl = typeof safePayload.url === "string" ? safePayload.url : "";
+  const urlInfo = parseUrlSafe(targetUrl);
+
+  const mlRequestPayload = {
+    request_id: safePayload.request_id || createRequestId(safePayload.scan_type === "qr_code" ? "qr" : "scan"),
+    timestamp: safePayload.timestamp || new Date().toISOString(),
+    scan_type: safePayload.scan_type || "page",
+    url: targetUrl,
+    domain: safePayload.domain || extractDomain(targetUrl),
+    protocol: safePayload.protocol || urlInfo.protocol,
+    title: typeof safePayload.title === "string" ? safePayload.title : "",
+    url_features: safePayload.url_features || extractUrlFeatures(targetUrl),
+    query_params:
+      safePayload.query_params && typeof safePayload.query_params === "object"
+        ? safePayload.query_params
+        : {},
+    forms_extracted: Array.isArray(safePayload.forms_extracted)
+      ? safePayload.forms_extracted
+      : [],
+    dom_signals:
+      safePayload.dom_signals && typeof safePayload.dom_signals === "object"
+        ? safePayload.dom_signals
+        : {},
+    features:
+      safePayload.features && typeof safePayload.features === "object"
+        ? safePayload.features
+        : {},
+    ...(safePayload.source_page_url ? { source_page_url: safePayload.source_page_url } : {}),
+  };
+
+  let normalized;
   try {
-    const mlResponse = await postJsonWithTimeout(CONFIG.ML_API_URL, scanPayload);
-    return normalizeAssessment(
+    const mlResponse = await postJsonWithTimeout(CONFIG.ML_API_URL, mlRequestPayload);
+    normalized = normalizeAssessment(
       mlResponse,
-      scanPayload.url,
+      targetUrl,
       CONFIG.THRESHOLDS,
       "ml_server"
     );
   } catch (err) {
-    const fallbackRaw = evaluatePhishingSignals(scanPayload, CONFIG.THRESHOLDS);
-    const normalized = normalizeAssessment(
+    const fallbackRaw = evaluatePhishingSignals(mlRequestPayload, CONFIG.THRESHOLDS);
+    normalized = normalizeAssessment(
       fallbackRaw,
-      scanPayload.url,
+      targetUrl,
       CONFIG.THRESHOLDS,
       "local_fallback"
     );
     normalized.ml_error = err instanceof Error ? err.message : "ML endpoint unavailable";
-    return normalized;
   }
+
+  normalized.forms_extracted = mlRequestPayload.forms_extracted;
+  normalized.query_params = mlRequestPayload.query_params;
+  normalized.dom_signals = mlRequestPayload.dom_signals;
+  return normalized;
 }
 
 async function sendTabMessageSafe(tabId, message, options = undefined) {
-  if (!Number.isInteger(tabId) || tabId < 0) {
+  if (!Number.isInteger(tabId) || tabId < 0 || typeof chrome === "undefined" || !chrome.tabs) {
     return null;
   }
   try {
     return await chrome.tabs.sendMessage(tabId, message, options);
   } catch {
-    // Receiving content script may not exist on restricted or unloaded tabs.
     return null;
   }
 }
 
-/**
- * Convert an ArrayBuffer into a base64 Data URL in fixed-size chunks
- * so large images never overflow the JS call stack.
- */
 function arrayBufferToDataUrl(buffer, mimeType = "image/png") {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
@@ -279,8 +401,13 @@ async function fetchImageAsDataUrl(srcUrl, tabId, frameId = 0) {
       if (Number.isFinite(contentLen) && contentLen > CONFIG.MAX_QR_IMAGE_BYTES) {
         throw new Error("Image size exceeds maximum 10 MiB limit.");
       }
-      const rawContentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "";
-      if (rawContentType && !rawContentType.startsWith("image/") && rawContentType !== "application/octet-stream") {
+      const rawContentType =
+        response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "";
+      if (
+        rawContentType &&
+        !rawContentType.startsWith("image/") &&
+        rawContentType !== "application/octet-stream"
+      ) {
         throw new Error(`Unexpected non-image Content-Type: ${rawContentType}`);
       }
       const buffer = await response.arrayBuffer();
@@ -360,16 +487,13 @@ async function decodeAndAssessQrDataUrl(dataUrl, meta = {}) {
   }
 
   const decodedContent = String(decodeResult.content).trim();
+  const navCheck = inspectQrNavigationTarget(decodedContent);
   let qrAssessment = null;
-  if (CONFIG.QR_SCAN_AUTO_ANALYZE_URL && isAnalyzableUrl(decodedContent)) {
-    const parsed = parseUrlSafe(decodedContent);
-    qrAssessment = await evaluateWithMlOrFallback({
-      request_id: createRequestId("qr"),
-      timestamp: new Date().toISOString(),
+  if (CONFIG.QR_SCAN_AUTO_ANALYZE_URL && navCheck.shouldAnalyze) {
+    qrAssessment = await analyzeThreat({
       scan_type: "qr_code",
-      url: decodedContent,
-      domain: extractDomain(decodedContent),
-      protocol: parsed.protocol,
+      url: navCheck.url,
+      protocol: navCheck.protocol,
       source_page_url: meta.sourcePageUrl || "",
       title: "QR Code Payload",
       features: {},
@@ -380,10 +504,6 @@ async function decodeAndAssessQrDataUrl(dataUrl, meta = {}) {
   return { ok: true, record };
 }
 
-/**
- * Scan candidate <img> / <canvas> items from a tab for QR codes.
- * Silently ignores non-QR images so normal pages never emit errors.
- */
 async function scanCandidatesForTab(tabId, pageUrl, candidates) {
   if (!Array.isArray(candidates) || candidates.length === 0) {
     await saveTabPageQrs(tabId, pageUrl, []);
@@ -446,6 +566,7 @@ async function applyPageQrRecordsToAssessment(tabId, assessment, records) {
   const nextFlags = [...existingFlags];
   let nextScore = current.risk_score;
   let nextVerdict = current.verdict;
+  let nextLevel = current.risk_level;
   let nextSummary = current.summary;
 
   if (riskyQrs.length > 0 && !existingFlags.some((f) => f.id === "embedded_risky_qr")) {
@@ -454,32 +575,36 @@ async function applyPageQrRecordsToAssessment(tabId, assessment, records) {
       id: "embedded_risky_qr",
       severity: worstQr.verdict === "critical" ? "critical" : "suspicious",
       title: `Embedded Risky QR Payload (${riskyQrs.length})`,
-      detail: `Page contains a QR code targeting ${worstQr.domain || worstQr.content} (${worstQr.verdict.toUpperCase()} ${worstQr.risk_score}/100).`,
+      detail: `Page contains a QR code targeting ${worstQr.domain || worstQr.upi?.payee_vpa || worstQr.content} (${worstQr.verdict.toUpperCase()} ${worstQr.risk_score}/100).`,
     });
-    // Raise non-critical page telemetry to suspicious so popup highlights quishing
-    // without covering a QR gallery page in a full-screen red lock overlay.
     if (nextVerdict === "safe") {
       nextVerdict = "suspicious";
+      nextLevel = RISK_LEVELS.MEDIUM;
       nextScore = Math.max(nextScore, Math.min(68, Math.max(48, worstQr.risk_score - 15)));
       nextSummary =
-        "Embedded QR payload points to a flagged phishing target. Inspect QR Lens tab before scanning.";
+        "Embedded QR payload points to a flagged phishing target. Inspect QR Scanner tab before scanning.";
     }
   }
 
   const updated = {
     ...current,
     risk_score: nextScore,
+    risk_level: nextLevel,
     verdict: nextVerdict,
     flags: nextFlags,
+    reasons: nextFlags.map((f) => f.title),
     summary: nextSummary,
     detected_qr_count: records.length,
   };
+  const protectionEnabled = await getProtectionEnabled();
   await saveTabAssessment(tabId, updated);
-  await updateBadge(tabId, updated.verdict, records.length);
-  await sendTabMessageSafe(tabId, {
-    type: "PHISHLENS_APPLY_ASSESSMENT",
-    assessment: updated,
-  });
+  await updateBadge(tabId, updated.verdict, records.length, protectionEnabled);
+  if (protectionEnabled) {
+    await sendTabMessageSafe(tabId, {
+      type: "PHISHLENS_APPLY_ASSESSMENT",
+      assessment: updated,
+    });
+  }
 }
 
 async function enrichAssessmentWithPageQrs(tabId, assessment, qrCandidates) {
@@ -502,20 +627,56 @@ async function enrichAssessmentWithPageQrs(tabId, assessment, qrCandidates) {
 
 async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } = {}) {
   const targetUrl = typeof pagePayload?.url === "string" ? pagePayload.url : "";
+  const protectionEnabled = await getProtectionEnabled();
+
   if (!isAnalyzableUrl(targetUrl)) {
-    await updateBadge(tabId, "safe");
+    await updateBadge(tabId, "safe", 0, protectionEnabled);
     return {
       ok: true,
       unsupported: true,
+      protection_enabled: protectionEnabled,
       url: targetUrl,
       domain: extractDomain(targetUrl),
       verdict: "safe",
+      risk_level: RISK_LEVELS.LOW,
       risk_score: 0,
       flags: [],
+      reasons: [],
+      forms_extracted: [],
+      query_params: {},
       summary: "Internal browser pages are excluded from scanning.",
       ml_status: "idle",
       detected_qr_count: 0,
     };
+  }
+
+  if (!protectionEnabled) {
+    const pausedAssessment = {
+      ok: true,
+      protection_paused: true,
+      protection_enabled: false,
+      url: targetUrl,
+      domain: extractDomain(targetUrl),
+      verdict: "safe",
+      risk_level: RISK_LEVELS.LOW,
+      risk_score: 0,
+      flags: [],
+      reasons: [],
+      forms_extracted: Array.isArray(pagePayload?.forms_extracted) ? pagePayload.forms_extracted : [],
+      query_params: pagePayload?.query_params || {},
+      dom_signals: pagePayload?.dom_signals || {},
+      summary: "Active protection is currently paused. Re-enable the toggle to scan pages automatically.",
+      ml_status: "idle",
+      detected_qr_count: 0,
+    };
+    await updateBadge(tabId, "safe", 0, false);
+    if (Number.isInteger(tabId) && tabId >= 0) {
+      await sendTabMessageSafe(tabId, {
+        type: "PHISHLENS_APPLY_ASSESSMENT",
+        assessment: pausedAssessment,
+      });
+    }
+    return pausedAssessment;
   }
 
   if (!forceRefresh && Number.isInteger(tabId)) {
@@ -523,9 +684,10 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
     if (
       cached &&
       cached.url === targetUrl &&
+      !cached.protection_paused &&
       Date.now() - Number(cached.cached_at || 0) < CONFIG.CACHE_TTL_MS
     ) {
-      await updateBadge(tabId, cached.verdict, cached.detected_qr_count || 0);
+      await updateBadge(tabId, cached.verdict, cached.detected_qr_count || 0, true);
       return cached;
     }
   }
@@ -536,27 +698,25 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
   }
 
   const task = (async () => {
-    const urlInfo = parseUrlSafe(targetUrl);
-    const featuresObj =
-      pagePayload?.features && typeof pagePayload.features === "object"
-        ? pagePayload.features
-        : {};
-    const mlRequestPayload = {
-      request_id: createRequestId("scan"),
-      timestamp: new Date().toISOString(),
+    const assessment = await analyzeThreat({
       scan_type: "page",
       url: targetUrl,
-      domain: extractDomain(targetUrl),
-      protocol: urlInfo.protocol,
       title: typeof pagePayload?.title === "string" ? pagePayload.title : "",
-      url_features: extractUrlFeatures(targetUrl),
-      features: featuresObj,
-    };
+      query_params: pagePayload?.query_params,
+      forms_extracted: pagePayload?.forms_extracted,
+      dom_signals: pagePayload?.dom_signals,
+      features: pagePayload?.features,
+    });
+    assessment.protection_enabled = true;
 
-    const assessment = await evaluateWithMlOrFallback(mlRequestPayload);
+    const bypass = Number.isInteger(tabId) ? await getTabBypass(tabId) : null;
+    if (bypass && bypass.url === targetUrl) {
+      assessment.bypassed = true;
+    }
+
     if (Number.isInteger(tabId) && tabId >= 0) {
       await saveTabAssessment(tabId, assessment);
-      await updateBadge(tabId, assessment.verdict);
+      await updateBadge(tabId, assessment.verdict, 0, true);
       await sendTabMessageSafe(tabId, {
         type: "PHISHLENS_APPLY_ASSESSMENT",
         assessment,
@@ -597,6 +757,10 @@ async function submitFeedbackToBackend(feedbackInput, senderTab = null) {
     typeof feedbackInput?.url === "string" && feedbackInput.url.trim()
       ? feedbackInput.url.trim()
       : cached?.url || senderTab?.url || "";
+
+  if (userAction === "override" && Number.isInteger(tabId) && tabId >= 0) {
+    await saveTabBypass(tabId, targetUrl);
+  }
 
   const payload = {
     event_id: createRequestId("evt"),
@@ -650,7 +814,7 @@ async function alertUserInTab(tabId, messageText) {
       args: [messageText],
     });
   } catch {
-    // Restricted tabs (chrome://, Web Store) cannot show scripted page alerts.
+    // Restricted tabs cannot show scripted page alerts.
   }
 }
 
@@ -675,16 +839,7 @@ async function handleQrContextClick(info, tab) {
 
     const record = decoded.record;
     await sessionSet(SESSION_QR_KEY, record);
-
-    let alertText = `PhishLens QR Scan Result\n\nContent:\n${record.content}`;
-    if (record.upi) {
-      alertText += `\n\nUPI Payee: ${record.upi.payee_vpa || "n/a"}\nAmount: ${record.upi.currency} ${record.upi.amount}`;
-    }
-    if (record.assessment || record.dangerous_scheme) {
-      alertText += `\n\nThreat Verdict: ${record.verdict.toUpperCase()} (${record.risk_score}/100)\n${record.summary}`;
-    }
-
-    await alertUserInTab(tabId, alertText);
+    await alertUserInTab(tabId, formatQrAlertMessage(record));
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to scan QR image.";
     await alertUserInTab(tabId, `PhishLens QR Scanner Error\n\n${msg}`);
@@ -692,7 +847,7 @@ async function handleQrContextClick(info, tab) {
 }
 
 function registerContextMenus() {
-  if (!chrome.contextMenus) {
+  if (typeof chrome === "undefined" || !chrome.contextMenus) {
     return;
   }
   chrome.contextMenus.removeAll(() => {
@@ -710,33 +865,6 @@ function registerContextMenus() {
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  registerContextMenus();
-});
-
-chrome.runtime.onStartup.addListener(() => {
-  registerContextMenus();
-});
-
-chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === QR_MENU_ID) {
-    void handleQrContextClick(info, tab);
-  }
-});
-
-chrome.tabs.onRemoved.addListener((tabId) => {
-  void clearTabState(tabId);
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === "loading" && changeInfo.url) {
-    void updateBadge(tabId, "safe");
-  }
-  if ((changeInfo.status === "complete" || changeInfo.url) && tab?.url && isAnalyzableUrl(tab.url)) {
-    void sendTabMessageSafe(tabId, { type: "PHISHLENS_TRIGGER_RESCAN" });
-  }
-});
-
 async function resolveTargetTab(requestedTabId) {
   if (Number.isInteger(requestedTabId) && requestedTabId >= 0) {
     try {
@@ -749,204 +877,360 @@ async function resolveTargetTab(requestedTabId) {
   return activeTab || null;
 }
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message || typeof message !== "object") {
-    return false;
-  }
-  if (sender?.id && sender.id !== chrome.runtime.id) {
-    return false;
-  }
-  if (message.target === "offscreen") {
-    return false;
-  }
+if (typeof chrome !== "undefined" && chrome.runtime) {
+  chrome.runtime.onInstalled?.addListener(() => {
+    registerContextMenus();
+  });
 
-  const extensionOrigin = new URL(chrome.runtime.getURL("")).origin;
-  const senderUrlOrigin =
-    typeof sender?.url === "string" ? parseUrlSafe(sender.url).parsed?.origin || "" : "";
-  const senderOrigin = typeof sender?.origin === "string" ? sender.origin : senderUrlOrigin;
-  const isExtensionPage =
-    (!sender?.id || sender.id === chrome.runtime.id) && senderOrigin === extensionOrigin;
+  chrome.runtime.onStartup?.addListener(() => {
+    registerContextMenus();
+  });
 
-  if (message.type === "PHISHLENS_ANALYZE_PAGE") {
-    const tabId = sender?.tab?.id;
-    const rawPayload = message.payload && typeof message.payload === "object" ? message.payload : {};
-    const boundPayload = sender?.tab?.url
-      ? { ...rawPayload, url: sender.tab.url }
-      : rawPayload;
-    analyzePagePayload(tabId, boundPayload, { forceRefresh: Boolean(message.forceRefresh) })
-      .then((assessment) => sendResponse({ ok: true, assessment }))
-      .catch((err) =>
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : "Analysis failed",
-        })
-      );
-    return true;
-  }
+  chrome.contextMenus?.onClicked.addListener((info, tab) => {
+    if (info.menuItemId === QR_MENU_ID) {
+      void handleQrContextClick(info, tab);
+    }
+  });
 
-  if (message.type === "PHISHLENS_GET_POPUP_STATE") {
-    if (!isExtensionPage) {
-      sendResponse({ ok: false, error: "Unauthorized sender context." });
+  chrome.tabs?.onRemoved.addListener((tabId) => {
+    void clearTabState(tabId);
+  });
+
+  chrome.tabs?.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status === "loading" && changeInfo.url) {
+      void getProtectionEnabled().then((enabled) => updateBadge(tabId, "safe", 0, enabled));
+    }
+    if ((changeInfo.status === "complete" || changeInfo.url) && tab?.url && isAnalyzableUrl(tab.url)) {
+      void sendTabMessageSafe(tabId, { type: "PHISHLENS_TRIGGER_RESCAN" });
+    }
+  });
+
+  chrome.runtime.onMessage?.addListener((message, sender, sendResponse) => {
+    if (!message || typeof message !== "object") {
       return false;
     }
-    (async () => {
-      const targetTab = await resolveTargetTab(message.tabId);
-      const lastQr = await sessionGet(SESSION_QR_KEY);
+    if (sender?.id && sender.id !== chrome.runtime.id) {
+      return false;
+    }
+    if (message.target === "offscreen") {
+      return false;
+    }
 
-      if (!targetTab || !Number.isInteger(targetTab.id)) {
-        sendResponse({ ok: true, unsupported: true, assessment: null, pageQrs: [], lastQr });
-        return;
-      }
+    const extensionOrigin = chrome.runtime.getURL("");
+    const isExtensionPage = Boolean(
+      (!sender?.tab && (!sender?.url || sender.url.startsWith(extensionOrigin))) ||
+        (sender?.url && sender.url.startsWith(extensionOrigin))
+    );
 
-      let assessment = await getTabAssessment(targetTab.id);
-      const effectiveUrl = targetTab.url || assessment?.url || "";
-
-      if (!effectiveUrl || !isAnalyzableUrl(effectiveUrl)) {
-        sendResponse({
-          ok: true,
-          unsupported: true,
-          assessment: {
-            url: effectiveUrl,
-            domain: extractDomain(effectiveUrl),
-            verdict: "safe",
-            risk_score: 0,
-            flags: [],
-            summary: "Internal browser pages are excluded from scanning.",
-            ml_status: "idle",
-          },
-          pageQrs: [],
-          lastQr,
-        });
-        return;
-      }
-
-      if (!assessment || assessment.url !== effectiveUrl || message.forceRefresh) {
-        const freshDom = await sendTabMessageSafe(targetTab.id, {
-          type: "PHISHLENS_COLLECT_FEATURES",
-        });
-        assessment = await analyzePagePayload(
-          targetTab.id,
-          freshDom?.payload || { url: effectiveUrl, title: targetTab.title || "", features: {} },
-          { forceRefresh: Boolean(message.forceRefresh) }
+    if (message.type === "PHISHLENS_ANALYZE_PAGE") {
+      const tabId = sender?.tab?.id;
+      const rawPayload = message.payload && typeof message.payload === "object" ? message.payload : {};
+      const boundPayload = sender?.tab?.url
+        ? { ...rawPayload, url: sender.tab.url }
+        : rawPayload;
+      analyzePagePayload(tabId, boundPayload, { forceRefresh: Boolean(message.forceRefresh) })
+        .then((assessment) => sendResponse({ ok: true, assessment }))
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : "Analysis failed",
+          })
         );
-      }
-
-      const pendingQrJob = inFlightQrScans.get(targetTab.id);
-      if (pendingQrJob) {
-        await pendingQrJob.catch(() => {});
-        assessment = (await getTabAssessment(targetTab.id)) || assessment;
-      }
-
-      const cachedQrs = await getTabPageQrs(targetTab.id);
-      const pageQrs = cachedQrs && cachedQrs.url === (assessment?.url || effectiveUrl) ? cachedQrs.records : [];
-
-      sendResponse({
-        ok: true,
-        unsupported: false,
-        tabId: targetTab.id,
-        assessment,
-        pageQrs,
-        lastQr,
-      });
-    })().catch((err) =>
-      sendResponse({
-        ok: false,
-        error: err instanceof Error ? err.message : "Failed to load popup telemetry",
-      })
-    );
-    return true;
-  }
-
-  if (message.type === "PHISHLENS_SCAN_QR_DATA_URL") {
-    if (!isExtensionPage) {
-      sendResponse({ ok: false, error: "Unauthorized sender context." });
-      return false;
+      return true;
     }
-    (async () => {
-      const dataUrl = typeof message.dataUrl === "string" ? message.dataUrl.trim() : "";
-      if (!isImageDataUrl(dataUrl) || dataUrl.length > CONFIG.MAX_QR_IMAGE_BYTES * 1.4) {
-        sendResponse({ ok: false, error: "Invalid or oversized image data URL." });
-        return;
-      }
-      const decoded = await decodeAndAssessQrDataUrl(dataUrl, {
-        sourcePageUrl: "",
-        srcUrl: message.fileName || "uploaded-image",
-        sourceLabel: message.sourceLabel || "popup_upload",
-      });
-      if (!decoded.ok || !decoded.record) {
-        sendResponse({ ok: false, error: decoded.error || "No QR code detected." });
-        return;
-      }
-      await sessionSet(SESSION_QR_KEY, decoded.record);
-      sendResponse({ ok: true, record: decoded.record });
-    })().catch((err) =>
-      sendResponse({
-        ok: false,
-        error: err instanceof Error ? err.message : "QR scan failed.",
-      })
-    );
-    return true;
-  }
 
-  if (message.type === "PHISHLENS_SCAN_PAGE_QRS") {
-    if (!isExtensionPage) {
-      sendResponse({ ok: false, error: "Unauthorized sender context." });
-      return false;
-    }
-    (async () => {
-      const targetTab = await resolveTargetTab(message.tabId);
-      const cachedAssessment = targetTab && Number.isInteger(targetTab.id) ? await getTabAssessment(targetTab.id) : null;
-      const effectiveUrl = targetTab?.url || cachedAssessment?.url || "";
-      if (!targetTab || !Number.isInteger(targetTab.id) || !isAnalyzableUrl(effectiveUrl)) {
-        sendResponse({ ok: true, records: [] });
-        return;
-      }
-      const collected = await sendTabMessageSafe(targetTab.id, {
-        type: "PHISHLENS_COLLECT_QR_CANDIDATES",
-        maxCount: 10,
-      });
-      const candidates = Array.isArray(collected?.candidates) ? collected.candidates : [];
-      const records = await scanCandidatesForTab(targetTab.id, effectiveUrl, candidates);
-      const assessment = (await getTabAssessment(targetTab.id)) || cachedAssessment;
-      if (assessment) {
-        await applyPageQrRecordsToAssessment(tabIdOrZero(targetTab.id), assessment, records);
-      }
-      sendResponse({ ok: true, records });
-    })().catch((err) =>
-      sendResponse({
-        ok: false,
-        error: err instanceof Error ? err.message : "Page QR sweep failed.",
-      })
-    );
-    return true;
-  }
-
-  if (message.type === "PHISHLENS_SUBMIT_FEEDBACK") {
-    if (!isExtensionPage) {
-      if (message.payload?.user_action !== "override") {
-        sendResponse({ ok: false, error: "Unauthorized feedback action from page context." });
+    if (message.type === "PHISHLENS_SET_PROTECTION") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
         return false;
       }
-    }
-    const sanitizedFeedback = !isExtensionPage && sender?.tab?.url
-      ? { ...(message.payload || {}), url: sender.tab.url, source: "overlay" }
-      : message.payload;
-    submitFeedbackToBackend(sanitizedFeedback, sender?.tab || null)
-      .then((result) => sendResponse(result))
-      .catch((err) =>
+      (async () => {
+        const enabled = await setProtectionEnabled(message.enabled);
+        const targetTab = await resolveTargetTab(message.tabId);
+        if (targetTab && Number.isInteger(targetTab.id) && isAnalyzableUrl(targetTab.url)) {
+          if (enabled) {
+            const freshDom = await sendTabMessageSafe(targetTab.id, {
+              type: "PHISHLENS_COLLECT_FEATURES",
+            });
+            const assessment = await analyzePagePayload(
+              targetTab.id,
+              freshDom?.payload || { url: targetTab.url, title: targetTab.title || "", features: {} },
+              { forceRefresh: true }
+            );
+            sendResponse({ ok: true, protectionEnabled: enabled, assessment });
+            return;
+          }
+          const paused = await analyzePagePayload(
+            targetTab.id,
+            { url: targetTab.url, title: targetTab.title || "", features: {} },
+            { forceRefresh: true }
+          );
+          sendResponse({ ok: true, protectionEnabled: enabled, assessment: paused });
+          return;
+        }
+        sendResponse({ ok: true, protectionEnabled: enabled, assessment: null });
+      })().catch((err) =>
         sendResponse({
           ok: false,
-          error: err instanceof Error ? err.message : "Feedback submission failed",
+          error: err instanceof Error ? err.message : "Failed to toggle protection",
         })
       );
-    return true;
-  }
+      return true;
+    }
 
-  return false;
-});
+    if (message.type === "PHISHLENS_GET_POPUP_STATE") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const protectionEnabled = await getProtectionEnabled();
+        const targetTab = await resolveTargetTab(message.tabId);
+        const lastQr = await sessionGet(SESSION_QR_KEY);
+
+        if (!targetTab || !Number.isInteger(targetTab.id)) {
+          sendResponse({
+            ok: true,
+            unsupported: true,
+            protectionEnabled,
+            assessment: null,
+            pageQrs: [],
+            lastQr,
+          });
+          return;
+        }
+
+        let assessment = await getTabAssessment(targetTab.id);
+        const effectiveUrl = targetTab.url || assessment?.url || "";
+
+        if (!effectiveUrl || !isAnalyzableUrl(effectiveUrl)) {
+          sendResponse({
+            ok: true,
+            unsupported: true,
+            protectionEnabled,
+            assessment: {
+              url: effectiveUrl,
+              domain: extractDomain(effectiveUrl),
+              verdict: "safe",
+              risk_level: RISK_LEVELS.LOW,
+              risk_score: 0,
+              flags: [],
+              reasons: [],
+              forms_extracted: [],
+              summary: "Internal browser pages are excluded from scanning.",
+              ml_status: "idle",
+            },
+            pageQrs: [],
+            lastQr,
+          });
+          return;
+        }
+
+        if (
+          !assessment ||
+          assessment.url !== effectiveUrl ||
+          Boolean(assessment.protection_paused) === protectionEnabled ||
+          message.forceRefresh
+        ) {
+          const freshDom = await sendTabMessageSafe(targetTab.id, {
+            type: "PHISHLENS_COLLECT_FEATURES",
+          });
+          assessment = await analyzePagePayload(
+            targetTab.id,
+            freshDom?.payload || { url: effectiveUrl, title: targetTab.title || "", features: {} },
+            { forceRefresh: Boolean(message.forceRefresh) }
+          );
+        }
+
+        const pendingQrJob = inFlightQrScans.get(targetTab.id);
+        if (pendingQrJob) {
+          await pendingQrJob.catch(() => {});
+          assessment = (await getTabAssessment(targetTab.id)) || assessment;
+        }
+
+        const bypass = await getTabBypass(targetTab.id);
+        const cachedQrs = await getTabPageQrs(targetTab.id);
+        const pageQrs =
+          cachedQrs && cachedQrs.url === (assessment?.url || effectiveUrl)
+            ? cachedQrs.records
+            : [];
+
+        sendResponse({
+          ok: true,
+          unsupported: false,
+          protectionEnabled,
+          bypassed: Boolean(bypass && bypass.url === effectiveUrl),
+          tabId: targetTab.id,
+          assessment,
+          pageQrs,
+          lastQr,
+        });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to load popup telemetry",
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_CAPTURE_VISIBLE_TAB_QR") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const targetTab = await resolveTargetTab(message.tabId);
+        if (!targetTab || !Number.isInteger(targetTab.windowId)) {
+          sendResponse({ ok: false, error: "No active browser tab available to capture." });
+          return;
+        }
+        const dataUrl = await chrome.tabs.captureVisibleTab(targetTab.windowId, {
+          format: "png",
+        });
+        const decoded = await decodeAndAssessQrDataUrl(dataUrl, {
+          sourcePageUrl: targetTab.url || "",
+          srcUrl: targetTab.url || "visible-tab-screenshot",
+          sourceLabel: "capture_visible_tab",
+        });
+        if (!decoded.ok || !decoded.record) {
+          sendResponse({
+            ok: false,
+            error: decoded.error || "No QR code found in the visible tab screenshot.",
+          });
+          return;
+        }
+        await sessionSet(SESSION_QR_KEY, decoded.record);
+        sendResponse({ ok: true, record: decoded.record });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Visible tab QR capture failed.",
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_SCAN_QR_DATA_URL") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const dataUrl = typeof message.dataUrl === "string" ? message.dataUrl.trim() : "";
+        if (!isImageDataUrl(dataUrl) || dataUrl.length > CONFIG.MAX_QR_IMAGE_BYTES * 1.4) {
+          sendResponse({ ok: false, error: "Invalid or oversized image data URL." });
+          return;
+        }
+        const decoded = await decodeAndAssessQrDataUrl(dataUrl, {
+          sourcePageUrl: "",
+          srcUrl: message.fileName || "uploaded-image",
+          sourceLabel: message.sourceLabel || "popup_upload",
+        });
+        if (!decoded.ok || !decoded.record) {
+          sendResponse({ ok: false, error: decoded.error || "No QR code detected." });
+          return;
+        }
+        await sessionSet(SESSION_QR_KEY, decoded.record);
+        sendResponse({ ok: true, record: decoded.record });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "QR scan failed.",
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_SCAN_PAGE_QRS") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const targetTab = await resolveTargetTab(message.tabId);
+        const cachedAssessment =
+          targetTab && Number.isInteger(targetTab.id) ? await getTabAssessment(targetTab.id) : null;
+        const effectiveUrl = targetTab?.url || cachedAssessment?.url || "";
+        if (!targetTab || !Number.isInteger(targetTab.id) || !isAnalyzableUrl(effectiveUrl)) {
+          sendResponse({ ok: true, records: [] });
+          return;
+        }
+        const collected = await sendTabMessageSafe(targetTab.id, {
+          type: "PHISHLENS_COLLECT_QR_CANDIDATES",
+          maxCount: 10,
+        });
+        const candidates = Array.isArray(collected?.candidates) ? collected.candidates : [];
+        const records = await scanCandidatesForTab(targetTab.id, effectiveUrl, candidates);
+        const assessment = (await getTabAssessment(targetTab.id)) || cachedAssessment;
+        if (assessment) {
+          await applyPageQrRecordsToAssessment(tabIdOrZero(targetTab.id), assessment, records);
+        }
+        sendResponse({ ok: true, records });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Page QR sweep failed.",
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_CLOSE_UNSAFE_TAB") {
+      const tabId = sender?.tab?.id;
+      if (Number.isInteger(tabId) && tabId >= 0) {
+        chrome.tabs
+          .query({ currentWindow: true })
+          .then(async (tabs) => {
+            if (tabs.length > 1) {
+              await chrome.tabs.remove(tabId);
+            } else {
+              await chrome.tabs.update(tabId, { url: "about:blank" });
+            }
+          })
+          .catch(() => {});
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === "PHISHLENS_CLEAR_TAB_BYPASS") {
+      const tabId = sender?.tab?.id;
+      if (Number.isInteger(tabId) && tabId >= 0) {
+        void clearTabBypass(tabId);
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === "PHISHLENS_SUBMIT_FEEDBACK") {
+      if (!isExtensionPage) {
+        if (message.payload?.user_action !== "override") {
+          sendResponse({ ok: false, error: "Unauthorized feedback action from page context." });
+          return false;
+        }
+      }
+      const sanitizedFeedback =
+        !isExtensionPage && sender?.tab?.url
+          ? { ...(message.payload || {}), url: sender.tab.url, source: "overlay" }
+          : message.payload;
+      submitFeedbackToBackend(sanitizedFeedback, sender?.tab || null)
+        .then((result) => sendResponse(result))
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : "Feedback submission failed",
+          })
+        );
+      return true;
+    }
+
+    return false;
+  });
+}
 
 function tabIdOrZero(tabId) {
   return Number.isInteger(tabId) && tabId >= 0 ? tabId : 0;
 }
 
-// What we have coded so far: Upgraded background.js with serialized offscreen QR decoding, automatic page QR detection, interactive popup QR upload/sweep handlers, and ML/Backend telemetry orchestration.
+// What we have coded so far: Implemented MV3 background.js broker with analyzeThreat(payload), protection toggle, captureVisibleTab QR decoding, session bypass persistence, and backend feedback dispatch.
