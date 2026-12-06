@@ -1,0 +1,20 @@
+[
+  "url_length",
+  "domain_length",
+  "subdomain_count",
+  "dot_count",
+  "hyphen_count",
+  "at_symbol_count",
+  "ip_literal",
+  "suspicious_keywords_count",
+  "shannon_entropy",
+  "levenshtein_min_distance",
+  "whois_age_days",
+  "form_count",
+  "cross_origin_form_count",
+  "has_password_field",
+  "has_upi_form",
+  "qr_upi_amount",
+  "qr_upi_payee_domain_match",
+  "redirect_count"
+]

@@ -1,0 +1,17 @@
+{
+  "version": "v1",
+  "trained_at": "2026-12-05T17:17:27.718581+00:00",
+  "sha256": "9329a7791ac5549c6dca1d3d84b4d277a7109d7961285b9a41ddaff23c5e85bf",
+  "python_version": "3.14.7",
+  "sklearn_version": "1.9.1",
+  "joblib_version": "1.6.0",
+  "dataset_size": 4000,
+  "train_size": 3200,
+  "test_size": 800,
+  "accuracy": 0.99625,
+  "precision": 0.992556,
+  "recall": 1.0,
+  "f1": 0.996264,
+  "roc_auc": 0.999981,
+  "false_positive_rate": 0.0075
+}

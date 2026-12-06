@@ -1,0 +1,2 @@
+version,timestamp,sha256,dataset_size,accuracy,precision,recall,f1,fpr
+v1,2026-12-05T17:17:27.718581+00:00,9329a7791ac5549c6dca1d3d84b4d277a7109d7961285b9a41ddaff23c5e85bf,4000,0.99625,0.992556,1.0,0.996264,0.0075
