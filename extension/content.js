@@ -21,6 +21,7 @@
 
   const warningApi = globalThis.__PHISHLENS_WARNING__;
   const LOCK_ATTR = "data-phishlens-locked";
+  const LOCK_STYLE_ID = "phishlens-lock-style";
   const DYNAMIC_RESCAN_DEBOUNCE_MS = 750;
   const MAX_DYNAMIC_RESCANS = 8;
 
@@ -59,6 +60,7 @@
 
   const state = {
     locked: false,
+    lockAllFormControls: false,
     lockingInProgress: false,
     overriddenForUrl: null,
     dismissedWarningForUrl: null,
@@ -68,6 +70,15 @@
     dynamicDebounceTimer: null,
     lockObserver: null,
     domMutationObserver: null,
+    defenseStats: {
+      blocked_submits: 0,
+      blocked_pastes: 0,
+      blocked_tamper: 0,
+      total_blocked: 0,
+      manual_lock: false,
+    },
+    pendingTamperCount: 0,
+    tamperFlushTimer: null,
   };
 
   const originalDisabledMap = new WeakMap();
@@ -554,6 +565,84 @@
     };
   }
 
+  function syncDefenseUiStats() {
+    warningApi?.updateDefenseStats?.({ ...state.defenseStats });
+  }
+
+  function recordDefenseInterception(eventType, reason, increment = 1) {
+    const delta = Math.max(1, Math.min(20, Number(increment) || 1));
+    if (eventType === "submit") {
+      state.defenseStats.blocked_submits += delta;
+    } else if (eventType === "paste") {
+      state.defenseStats.blocked_pastes += delta;
+    } else if (eventType === "tamper") {
+      state.defenseStats.blocked_tamper += delta;
+    }
+    state.defenseStats.total_blocked =
+      state.defenseStats.blocked_submits +
+      state.defenseStats.blocked_pastes +
+      state.defenseStats.blocked_tamper;
+    syncDefenseUiStats();
+
+    void safeSendMessage({
+      type: "PHISHLENS_RECORD_DEFENSE_EVENT",
+      eventType,
+      count: delta,
+      reason,
+    });
+  }
+
+  function queueTamperReport() {
+    state.pendingTamperCount += 1;
+    state.defenseStats.blocked_tamper += 1;
+    state.defenseStats.total_blocked =
+      state.defenseStats.blocked_submits +
+      state.defenseStats.blocked_pastes +
+      state.defenseStats.blocked_tamper;
+    syncDefenseUiStats();
+
+    if (state.tamperFlushTimer) {
+      return;
+    }
+    state.tamperFlushTimer = setTimeout(() => {
+      const batched = state.pendingTamperCount;
+      state.pendingTamperCount = 0;
+      state.tamperFlushTimer = null;
+      if (batched > 0) {
+        void safeSendMessage({
+          type: "PHISHLENS_RECORD_DEFENSE_EVENT",
+          eventType: "tamper",
+          count: batched,
+          reason: "Re-locked script attempt to modify protected form control",
+        });
+      }
+    }, 320);
+  }
+
+  function ensureLockHighlightStyle() {
+    if (document.getElementById(LOCK_STYLE_ID)) {
+      return;
+    }
+    const parent = document.head || document.documentElement;
+    if (!parent) {
+      return;
+    }
+    const style = document.createElement("style");
+    style.id = LOCK_STYLE_ID;
+    style.textContent = `
+      [${LOCK_ATTR}="1"] {
+        outline: 2px solid rgba(239, 68, 68, 0.72) !important;
+        outline-offset: 2px !important;
+        cursor: not-allowed !important;
+      }
+    `;
+    parent.appendChild(style);
+  }
+
+  function removeLockHighlightStyle() {
+    document.getElementById(LOCK_STYLE_ID)?.remove();
+  }
+
   function blockSubmitEvent(event) {
     if (!state.locked) {
       return;
@@ -564,6 +653,7 @@
     }
     event.preventDefault();
     event.stopImmediatePropagation();
+    recordDefenseInterception("submit", "Form submission intercepted on flagged page");
   }
 
   function blockEnterKeySubmit(event) {
@@ -574,22 +664,70 @@
     if (active && active.closest && active.closest("form") && !isInsidePhishLensUi(active)) {
       event.preventDefault();
       event.stopImmediatePropagation();
+      recordDefenseInterception("submit", "Enter-key form submit intercepted on locked form");
     }
   }
 
-  function lockSensitiveControls() {
+  function blockPasteEvent(event) {
+    if (!state.locked) {
+      return;
+    }
+    const target = event.target;
+    if (target instanceof Node && isInsidePhishLensUi(target)) {
+      return;
+    }
+    const isLockedTarget =
+      target instanceof Element &&
+      (target.getAttribute(LOCK_ATTR) === "1" ||
+        isLockableSensitiveInput(target) ||
+        Boolean(target.closest?.("form")));
+    if (!isLockedTarget) {
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    recordDefenseInterception("paste", "Blocked clipboard paste into protected credential field");
+  }
+
+  function blockBeforeInputEvent(event) {
+    if (!state.locked) {
+      return;
+    }
+    const target = event.target;
+    if (target instanceof Node && isInsidePhishLensUi(target)) {
+      return;
+    }
+    if (
+      target instanceof Element &&
+      (target.getAttribute(LOCK_ATTR) === "1" || isLockableSensitiveInput(target))
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.inputType === "insertFromPaste") {
+        recordDefenseInterception("paste", "Blocked paste insertion into locked input");
+      }
+    }
+  }
+
+  function lockSensitiveControls(includeAllFormControls = false) {
     if (state.lockingInProgress) {
       return 0;
     }
     state.lockingInProgress = true;
     let count = 0;
     try {
+      ensureLockHighlightStyle();
       const candidates = document.querySelectorAll("input, button");
       for (const el of candidates) {
         if (isInsidePhishLensUi(el)) {
           continue;
         }
-        if (isSubmitControl(el) || isLockableSensitiveInput(el)) {
+        const kind = el instanceof HTMLInputElement ? classifySensitiveField(el) : null;
+        const inFormControl =
+          includeAllFormControls &&
+          Boolean(el.closest?.("form")) &&
+          (kind !== null || el instanceof HTMLButtonElement);
+        if (isSubmitControl(el) || isLockableSensitiveInput(el) || inFormControl) {
           if (!originalDisabledMap.has(el)) {
             originalDisabledMap.set(el, Boolean(el.disabled));
           }
@@ -598,6 +736,9 @@
           }
           if (el.getAttribute(LOCK_ATTR) !== "1") {
             el.setAttribute(LOCK_ATTR, "1");
+          }
+          if (!el.getAttribute("title")) {
+            el.setAttribute("title", "Protected by PhishLens AI Active Defense Shield");
           }
           count += 1;
         }
@@ -612,6 +753,7 @@
   }
 
   function unlockSensitiveControls() {
+    removeLockHighlightStyle();
     const lockedEls = document.querySelectorAll(`[${LOCK_ATTR}="1"]`);
     for (const el of lockedEls) {
       const priorDisabled = originalDisabledMap.get(el);
@@ -632,7 +774,8 @@
       }
       const touchesPage = mutations.some((m) => !isInsidePhishLensUi(m.target));
       if (touchesPage) {
-        lockSensitiveControls();
+        queueTamperReport();
+        lockSensitiveControls(state.lockAllFormControls);
       }
     });
     state.lockObserver.observe(document.documentElement, {
@@ -654,7 +797,7 @@
     state.overriddenForUrl = null;
     void safeSendMessage({ type: "PHISHLENS_CLEAR_TAB_BYPASS" });
     if (state.lastAssessment) {
-      applyAssessment(state.lastAssessment);
+      applyAssessment({ ...state.lastAssessment, bypassed: false });
     }
   }
 
@@ -663,9 +806,25 @@
       return;
     }
     state.lastAssessment = assessment;
+    if (assessment.defense_stats && typeof assessment.defense_stats === "object") {
+      const incoming = assessment.defense_stats;
+      state.defenseStats = {
+        ...state.defenseStats,
+        ...incoming,
+        blocked_submits: Math.max(state.defenseStats.blocked_submits, Number(incoming.blocked_submits) || 0),
+        blocked_pastes: Math.max(state.defenseStats.blocked_pastes, Number(incoming.blocked_pastes) || 0),
+        blocked_tamper: Math.max(state.defenseStats.blocked_tamper, Number(incoming.blocked_tamper) || 0),
+      };
+      state.defenseStats.total_blocked =
+        state.defenseStats.blocked_submits +
+        state.defenseStats.blocked_pastes +
+        state.defenseStats.blocked_tamper;
+      state.defenseStats.manual_lock = Boolean(incoming.manual_lock || assessment.manual_lock);
+    }
 
     if (assessment.protection_paused) {
       state.locked = false;
+      state.lockAllFormControls = false;
       stopLockMutationGuard();
       unlockSensitiveControls();
       warningApi?.removeShieldOverlay();
@@ -677,76 +836,135 @@
     if (assessment.bypassed || state.overriddenForUrl === window.location.href) {
       if (state.locked) {
         state.locked = false;
+        state.lockAllFormControls = false;
         stopLockMutationGuard();
         unlockSensitiveControls();
       }
       warningApi?.removeShieldOverlay();
-      warningApi?.mountOverrideStatusPill({ onRelock: handleRelock });
+      warningApi?.removeSuspiciousBanner();
+      warningApi?.mountOverrideStatusPill({
+        onRelock: handleRelock,
+        defenseStats: state.defenseStats,
+      });
       return;
     }
     warningApi?.removeOverridePill();
 
-    if (assessment.verdict === "critical" || assessment.risk_level === "HIGH") {
+    const isCritical = assessment.verdict === "critical" || assessment.risk_level === "HIGH";
+    const isSuspicious = assessment.verdict === "suspicious" || assessment.risk_level === "MEDIUM";
+    const strictLocksSuspicious = assessment.defense_mode === "strict" && isSuspicious;
+    const manualLocked = Boolean(assessment.manual_lock);
+
+    if (isCritical) {
+      state.lockAllFormControls = false;
       const alreadyMounted = Boolean(
         state.locked &&
           warningApi &&
           document.getElementById(warningApi.SHIELD_HOST_ID)
       );
       state.locked = true;
-      const lockedCount = lockSensitiveControls();
+      const lockedCount = lockSensitiveControls(false);
       startLockMutationGuard();
       if (!alreadyMounted) {
-        warningApi?.mountCriticalOverlay(assessment, lockedCount, {
-          onGoBackToSafety: () => {
-            if (window.history.length > 1) {
-              window.history.back();
-            } else {
-              void safeSendMessage({ type: "PHISHLENS_CLOSE_UNSAFE_TAB" });
-            }
+        warningApi?.mountCriticalOverlay(
+          { ...assessment, defense_stats: state.defenseStats },
+          lockedCount,
+          {
+            onGoBackToSafety: () => {
+              if (window.history.length > 1) {
+                window.history.back();
+              } else {
+                void safeSendMessage({ type: "PHISHLENS_CLOSE_UNSAFE_TAB" });
+              }
+            },
+            onProceedAnyway: async () => {
+              state.locked = false;
+              state.overriddenForUrl = window.location.href;
+              stopLockMutationGuard();
+              unlockSensitiveControls();
+              warningApi?.removeShieldOverlay();
+              warningApi?.mountOverrideStatusPill({
+                onRelock: handleRelock,
+                defenseStats: state.defenseStats,
+              });
+              await safeSendMessage({
+                type: "PHISHLENS_SUBMIT_FEEDBACK",
+                payload: {
+                  user_action: "override",
+                  source: "overlay",
+                  url: window.location.href,
+                  verdict: assessment.verdict,
+                  risk_score: assessment.risk_score,
+                  flags: (assessment.flags || []).map((f) => f.title || String(f)),
+                  notes: "User acknowledged risk warning and clicked Proceed Anyway (Unsafe).",
+                },
+              });
+            },
+          }
+        );
+      } else {
+        syncDefenseUiStats();
+      }
+      return;
+    }
+
+    warningApi?.removeShieldOverlay();
+
+    if (strictLocksSuspicious || manualLocked) {
+      state.locked = true;
+      state.lockAllFormControls = true;
+      const lockedCount = lockSensitiveControls(true);
+      startLockMutationGuard();
+      warningApi?.removeSuspiciousBanner();
+      warningApi?.mountSuspiciousBanner(
+        {
+          ...assessment,
+          forms_locked: true,
+          locked_count: lockedCount,
+        },
+        {
+          onDismiss: () => {
+            state.dismissedWarningForUrl = window.location.href;
           },
-          onProceedAnyway: async () => {
-            state.locked = false;
-            state.overriddenForUrl = window.location.href;
-            stopLockMutationGuard();
-            unlockSensitiveControls();
-            warningApi?.removeShieldOverlay();
-            warningApi?.mountOverrideStatusPill({ onRelock: handleRelock });
+          onToggleManualLock: async () => {
             await safeSendMessage({
-              type: "PHISHLENS_SUBMIT_FEEDBACK",
-              payload: {
-                user_action: "override",
-                source: "overlay",
-                url: window.location.href,
-                verdict: assessment.verdict,
-                risk_score: assessment.risk_score,
-                flags: (assessment.flags || []).map((f) => f.title || String(f)),
-                notes: "User acknowledged risk warning and clicked Proceed Anyway (Unsafe).",
-              },
+              type: "PHISHLENS_SET_MANUAL_LOCK",
+              locked: false,
             });
           },
-        });
-      }
-    } else if (assessment.verdict === "suspicious" || assessment.risk_level === "MEDIUM") {
+        }
+      );
+    } else if (isSuspicious) {
+      state.lockAllFormControls = false;
       if (state.locked) {
         state.locked = false;
         stopLockMutationGuard();
         unlockSensitiveControls();
-        warningApi?.removeShieldOverlay();
       }
       if (state.dismissedWarningForUrl !== window.location.href) {
-        warningApi?.mountSuspiciousBanner(assessment, {
-          onDismiss: () => {
-            state.dismissedWarningForUrl = window.location.href;
-          },
-        });
+        warningApi?.removeSuspiciousBanner();
+        warningApi?.mountSuspiciousBanner(
+          { ...assessment, forms_locked: false, locked_count: 0 },
+          {
+            onDismiss: () => {
+              state.dismissedWarningForUrl = window.location.href;
+            },
+            onToggleManualLock: async () => {
+              await safeSendMessage({
+                type: "PHISHLENS_SET_MANUAL_LOCK",
+                locked: true,
+              });
+            },
+          }
+        );
       }
     } else {
+      state.lockAllFormControls = false;
       warningApi?.removeSuspiciousBanner();
       if (state.locked) {
         state.locked = false;
         stopLockMutationGuard();
         unlockSensitiveControls();
-        warningApi?.removeShieldOverlay();
       }
     }
   }
@@ -844,6 +1062,8 @@
 
   document.addEventListener("submit", blockSubmitEvent, true);
   document.addEventListener("keydown", blockEnterKeySubmit, true);
+  document.addEventListener("paste", blockPasteEvent, true);
+  document.addEventListener("beforeinput", blockBeforeInputEvent, true);
 
   if (isExtensionAlive()) {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -897,4 +1117,4 @@
   startDynamicExtractionObserver();
 })();
 
-// What we have coded so far: Upgraded content.js extracting URL/query params, forms, hidden iframes, obfuscated scripts, mismatched links, and debounced MutationObserver scans wired to warning.js.
+// What we have coded so far: Upgraded content.js extracting URL/query params, forms, hidden iframes, obfuscated scripts, mismatched links, debounced MutationObserver scans, and active submit/paste/tamper locking wired to warning.js.

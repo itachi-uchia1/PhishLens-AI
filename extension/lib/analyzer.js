@@ -506,4 +506,112 @@ export function isValidUserAction(action) {
   return typeof action === "string" && VALID_USER_ACTIONS.includes(action);
 }
 
-// What we have coded so far: Implemented URL lexical feature extraction, UPI QR parsing, dangerous URI classification, score/verdict normalization, QR record building, and action validation in lib/analyzer.js.
+/**
+ * Normalize per-tab active-defense interception counters persisted in session storage.
+ *
+ * @param {unknown} rawStats
+ * @returns {{ blocked_submits: number, blocked_pastes: number, blocked_tamper: number, total_blocked: number, manual_lock: boolean, last_event_reason: string, last_event_at: string }}
+ */
+export function normalizeDefenseStats(rawStats) {
+  const src = rawStats && typeof rawStats === "object" ? rawStats : {};
+  const toNonNegInt = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+  const blockedSubmits = toNonNegInt(src.blocked_submits);
+  const blockedPastes = toNonNegInt(src.blocked_pastes);
+  const blockedTamper = toNonNegInt(src.blocked_tamper);
+  return {
+    blocked_submits: blockedSubmits,
+    blocked_pastes: blockedPastes,
+    blocked_tamper: blockedTamper,
+    total_blocked: blockedSubmits + blockedPastes + blockedTamper,
+    manual_lock: Boolean(src.manual_lock),
+    last_event_reason:
+      typeof src.last_event_reason === "string" ? src.last_event_reason.slice(0, 80) : "",
+    last_event_at:
+      typeof src.last_event_at === "string" ? src.last_event_at : "",
+  };
+}
+
+/**
+ * Compute proportional threat category breakdown scores [0..100] from an assessment
+ * so HUD vector bars and Shield chips reflect which attack surfaces triggered.
+ *
+ * @param {unknown} assessment
+ * @returns {{ url_risk: number, dom_traps: number, form_exfil: number, qr_risk: number }}
+ */
+export function computeThreatVectorBreakdown(assessment) {
+  const obj = assessment && typeof assessment === "object" ? assessment : {};
+  if (obj.protection_paused || obj.unsupported) {
+    return { url_risk: 0, dom_traps: 0, form_exfil: 0, qr_risk: 0 };
+  }
+
+  const flags = Array.isArray(obj.flags) ? obj.flags : [];
+  let urlRisk = 0;
+  let domTraps = 0;
+  let formExfil = 0;
+  let qrRisk = 0;
+
+  for (const flag of flags) {
+    const id = String(flag?.id || "").toLowerCase();
+    const pts = flag?.severity === "critical" ? 45 : flag?.severity === "suspicious" ? 26 : 10;
+    if (
+      id.includes("url") ||
+      id.includes("punycode") ||
+      id.includes("ip_origin") ||
+      id.includes("subdomain") ||
+      id.includes("phish_signature")
+    ) {
+      urlRisk += pts;
+    } else if (id.includes("qr") || id.includes("upi_qr")) {
+      qrRisk += pts + 15;
+    } else if (
+      id.includes("iframe") ||
+      id.includes("obfuscated") ||
+      id.includes("mismatched") ||
+      id.includes("urgency")
+    ) {
+      domTraps += pts;
+    } else if (
+      id.includes("pin") ||
+      id.includes("password") ||
+      id.includes("credential") ||
+      id.includes("form") ||
+      id.includes("card") ||
+      id.includes("hidden_input") ||
+      id.includes("upi")
+    ) {
+      formExfil += pts;
+    } else {
+      domTraps += Math.round(pts * 0.6);
+    }
+  }
+
+  const domSignals = obj.dom_signals && typeof obj.dom_signals === "object" ? obj.dom_signals : {};
+  const forms = Array.isArray(obj.forms_extracted) ? obj.forms_extracted : [];
+  if (Array.isArray(domSignals.hidden_iframes) && domSignals.hidden_iframes.length > 0) {
+    domTraps += 24;
+  }
+  if (Number(domSignals.obfuscated_script_count) > 0) {
+    domTraps += 22;
+  }
+  if (Array.isArray(domSignals.mismatched_links) && domSignals.mismatched_links.length > 0) {
+    domTraps += 28;
+  }
+  if (forms.some((f) => f?.cross_origin)) {
+    formExfil += 34;
+  }
+  if (forms.some((f) => Array.isArray(f?.sensitive_fields) && f.sensitive_fields.length > 0)) {
+    formExfil += 24;
+  }
+
+  return {
+    url_risk: clampScore(urlRisk),
+    dom_traps: clampScore(domTraps),
+    form_exfil: clampScore(formExfil),
+    qr_risk: clampScore(qrRisk),
+  };
+}
+
+// What we have coded so far: Implemented URL lexical feature extraction, UPI QR parsing, dangerous URI classification, score/verdict normalization, defense stats, threat vector breakdown, QR record building, and action validation in lib/analyzer.js.

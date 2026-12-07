@@ -1,16 +1,19 @@
 /**
- * PhishLens AI — Cyber-HUD Popup Controller.
+ * PhishLens AI — Cyber-HUD & Active Defense Popup Controller.
  *
  * Message-Passing Contracts (popup.js <-> background.js):
- * - `PHISHLENS_GET_POPUP_STATE`: Loads risk gauge, collapsible DOM flags & forms, protection state, and QR state.
+ * - `PHISHLENS_GET_POPUP_STATE`: Loads risk gauge, threat vectors, DOM flags & forms, defense mode/stats, and QR state.
  * - `PHISHLENS_SET_PROTECTION`: Enables/disables active protection toggle in chrome.storage.local.
+ * - `PHISHLENS_SET_DEFENSE_MODE`: Switches Balanced vs. Strict Guard active defense posture.
+ * - `PHISHLENS_SET_MANUAL_LOCK`: Manually locks/unlocks sensitive forms on the active tab.
+ * - `PHISHLENS_CLEAR_TAB_BYPASS`: Clears active override bypass and re-locks the Shield overlay.
  * - `PHISHLENS_CAPTURE_VISIBLE_TAB_QR`: Captures visible active tab screenshot and decodes/analyzes any QR code.
  * - `PHISHLENS_SCAN_QR_DATA_URL`: Decodes uploaded, dropped, or pasted QR image and analyzes URL payloads.
  * - `PHISHLENS_SCAN_PAGE_QRS`: Sweeps embedded page `<img>` and `<canvas>` elements for QR codes.
  * - `PHISHLENS_SUBMIT_FEEDBACK`: Sends `confirm_scam` or `false_alarm` to CONFIG.BACKEND_API_URL.
  */
 
-import { clampScore } from "./lib/analyzer.js";
+import { clampScore, computeThreatVectorBreakdown } from "./lib/analyzer.js";
 
 const GAUGE_CX = 110;
 const GAUGE_CY = 112;
@@ -28,21 +31,41 @@ const elements = {
   btnRescan: document.getElementById("btn-rescan"),
   tabBtnShield: document.getElementById("tab-btn-shield"),
   tabBtnQr: document.getElementById("tab-btn-qr"),
+  tabBtnDefense: document.getElementById("tab-btn-defense"),
   tabQrCount: document.getElementById("tab-qr-count"),
+  tabDefenseBadge: document.getElementById("tab-defense-badge"),
   panelShield: document.getElementById("panel-shield"),
   panelQr: document.getElementById("panel-qr"),
+  panelDefense: document.getElementById("panel-defense"),
 
+  targetProto: document.getElementById("target-proto"),
   targetDomain: document.getElementById("target-domain"),
   targetUrl: document.getElementById("target-url"),
+  btnCopyUrl: document.getElementById("btn-copy-url"),
   gaugeArc: document.getElementById("gauge-arc"),
   gaugeTip: document.getElementById("gauge-tip"),
   riskScore: document.getElementById("risk-score"),
   verdictPill: document.getElementById("verdict-pill"),
   verdictSummary: document.getElementById("verdict-summary"),
+
+  vecUrlVal: document.getElementById("vec-url-val"),
+  vecUrlFill: document.getElementById("vec-url-fill"),
+  vecDomVal: document.getElementById("vec-dom-val"),
+  vecDomFill: document.getElementById("vec-dom-fill"),
+  vecFormVal: document.getElementById("vec-form-val"),
+  vecFormFill: document.getElementById("vec-form-fill"),
+  vecQrVal: document.getElementById("vec-qr-val"),
+  vecQrFill: document.getElementById("vec-qr-fill"),
+
   chipOrigin: document.getElementById("chip-origin"),
   chipForms: document.getElementById("chip-forms"),
   chipQrs: document.getElementById("chip-qrs"),
   chipQrBtn: document.getElementById("chip-qr-btn"),
+  defenseQuickStrip: document.getElementById("defense-quick-strip"),
+  quickDefenseLabel: document.getElementById("quick-defense-label"),
+  btnQuickLock: document.getElementById("btn-quick-lock"),
+  btnOpenDefenseTab: document.getElementById("btn-open-defense-tab"),
+
   flagsCount: document.getElementById("flags-count"),
   flagsList: document.getElementById("flags-list"),
   formsDetails: document.getElementById("forms-details"),
@@ -60,16 +83,44 @@ const elements = {
   qrLatestCard: document.getElementById("qr-latest-card"),
   qrLatestVerdict: document.getElementById("qr-latest-verdict"),
   qrLatestContent: document.getElementById("qr-latest-content"),
+  qrUpiGrid: document.getElementById("qr-upi-grid"),
+  qrUpiVpa: document.getElementById("qr-upi-vpa"),
+  qrUpiAmt: document.getElementById("qr-upi-amt"),
+  qrUpiName: document.getElementById("qr-upi-name"),
+  qrUpiMatch: document.getElementById("qr-upi-match"),
   qrLatestSummary: document.getElementById("qr-latest-summary"),
   btnCopyLatestQr: document.getElementById("btn-copy-latest-qr"),
   pageQrsList: document.getElementById("page-qrs-list"),
+
+  defShieldState: document.getElementById("def-shield-state"),
+  btnModeBalanced: document.getElementById("btn-mode-balanced"),
+  btnModeStrict: document.getElementById("btn-mode-strict"),
+  defBlockedSubmits: document.getElementById("def-blocked-submits"),
+  defBlockedPastes: document.getElementById("def-blocked-pastes"),
+  defBlockedTamper: document.getElementById("def-blocked-tamper"),
+  btnManualLockTab: document.getElementById("btn-manual-lock-tab"),
+  btnRelockBypass: document.getElementById("btn-relock-bypass"),
+  defEntropyBadge: document.getElementById("def-entropy-badge"),
+  defDomMatrix: document.getElementById("def-dom-matrix"),
+  defQueryChips: document.getElementById("def-query-chips"),
+  btnExportForensics: document.getElementById("btn-export-forensics"),
+  defForensicsNote: document.getElementById("def-forensics-note"),
 };
 
 const popupState = {
   tabId: null,
   assessment: null,
   unsupported: false,
+  bypassed: false,
   protectionEnabled: true,
+  defenseMode: "balanced",
+  defenseStats: {
+    blocked_submits: 0,
+    blocked_pastes: 0,
+    blocked_tamper: 0,
+    total_blocked: 0,
+    manual_lock: false,
+  },
   submitting: false,
   displayedScore: 0,
   animFrameId: null,
@@ -85,13 +136,21 @@ function getExplicitTabId() {
 }
 
 function switchTab(mode) {
+  const showShield = mode === "shield";
   const showQr = mode === "qr";
-  elements.tabBtnShield.classList.toggle("is-active", !showQr);
+  const showDefense = mode === "defense";
+
+  elements.tabBtnShield.classList.toggle("is-active", showShield);
   elements.tabBtnQr.classList.toggle("is-active", showQr);
-  elements.tabBtnShield.setAttribute("aria-selected", String(!showQr));
+  elements.tabBtnDefense.classList.toggle("is-active", showDefense);
+
+  elements.tabBtnShield.setAttribute("aria-selected", String(showShield));
   elements.tabBtnQr.setAttribute("aria-selected", String(showQr));
-  elements.panelShield.hidden = showQr;
+  elements.tabBtnDefense.setAttribute("aria-selected", String(showDefense));
+
+  elements.panelShield.hidden = !showShield;
   elements.panelQr.hidden = !showQr;
+  elements.panelDefense.hidden = !showDefense;
 
   if (showQr && !popupState.unsupported && popupState.pageQrs.length === 0 && !popupState.autoSweptForTab) {
     popupState.autoSweptForTab = true;
@@ -162,6 +221,40 @@ function setQrUploadStatus(text, tone = "neutral") {
   elements.qrUploadStatus.setAttribute("data-tone", tone);
 }
 
+function renderProtocolPill(rawUrl) {
+  let protoLabel = "SYS";
+  let protoAttr = "other";
+  if (typeof rawUrl === "string") {
+    const lower = rawUrl.trim().toLowerCase();
+    if (lower.startsWith("https://")) {
+      protoLabel = "HTTPS";
+      protoAttr = "https";
+    } else if (lower.startsWith("http://")) {
+      protoLabel = "HTTP";
+      protoAttr = "http";
+    } else if (lower.startsWith("file://")) {
+      protoLabel = "FILE";
+      protoAttr = "file";
+    }
+  }
+  elements.targetProto.textContent = protoLabel;
+  elements.targetProto.setAttribute("data-proto", protoAttr);
+}
+
+function renderVectorBars(assessment) {
+  const vec = assessment?.vector_breakdown || computeThreatVectorBreakdown(assessment);
+  const setBar = (valEl, fillEl, pct) => {
+    const bounded = clampScore(pct);
+    valEl.textContent = `${bounded}%`;
+    fillEl.style.width = `${bounded}%`;
+    fillEl.setAttribute("data-tier", bounded >= 65 ? "crit" : bounded >= 30 ? "warn" : "safe");
+  };
+  setBar(elements.vecUrlVal, elements.vecUrlFill, vec.url_risk);
+  setBar(elements.vecDomVal, elements.vecDomFill, vec.dom_traps);
+  setBar(elements.vecFormVal, elements.vecFormFill, vec.form_exfil);
+  setBar(elements.vecQrVal, elements.vecQrFill, vec.qr_risk);
+}
+
 function createFlagCard(severity, tagLabel, titleText, detailText) {
   const li = document.createElement("li");
   li.className = "flag-card";
@@ -201,7 +294,7 @@ function renderFlags(assessment, unsupported) {
         "clear",
         "SYSTEM",
         "Browser Internal Tab",
-        "Open any website or test-phishing.html to inspect live risk flags."
+        "Open any website or local phishing lab page to inspect live risk flags."
       )
     );
     return;
@@ -301,6 +394,29 @@ function renderExtractedForms(assessment, unsupported) {
     detail.textContent = `${fieldsText}${originNote}`;
 
     body.append(title, detail);
+
+    const chips = document.createElement("div");
+    chips.className = "field-chips";
+    if (form.cross_origin) {
+      const c = document.createElement("span");
+      c.className = "field-chip";
+      c.setAttribute("data-kind", "cross-origin");
+      c.textContent = "CROSS-ORIGIN";
+      chips.appendChild(c);
+    }
+    if (Array.isArray(form.sensitive_fields)) {
+      for (const kind of form.sensitive_fields) {
+        const c = document.createElement("span");
+        c.className = "field-chip";
+        c.setAttribute("data-kind", kind);
+        c.textContent = kind;
+        chips.appendChild(c);
+      }
+    }
+    if (chips.childElementCount > 0) {
+      body.appendChild(chips);
+    }
+
     li.append(tag, body);
     elements.formsList.appendChild(li);
   }
@@ -319,7 +435,8 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
 
   const verdict = assessment?.verdict || "safe";
   const flags = Array.isArray(assessment?.flags) ? assessment.flags : [];
-  const hasFormLock = verdict === "critical";
+  const strictLock = popupState.defenseMode === "strict" && verdict === "suspicious";
+  const hasFormLock = verdict === "critical" || Boolean(popupState.defenseStats.manual_lock) || strictLock;
   const hasOriginWarn = flags.some((f) =>
     [
       "punycode_homograph",
@@ -355,6 +472,143 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
     "data-tone",
     hasRiskyQr ? "crit" : qrTotal > 0 ? "info" : "safe"
   );
+}
+
+function renderQuickDefenseStrip(assessment) {
+  const verdict = assessment?.verdict || "safe";
+  const totalBlocked = Number(popupState.defenseStats?.total_blocked) || 0;
+  const manualLocked = Boolean(popupState.defenseStats?.manual_lock);
+
+  if (popupState.unsupported || !popupState.protectionEnabled) {
+    elements.defenseQuickStrip.hidden = true;
+    return;
+  }
+
+  if (popupState.bypassed) {
+    elements.defenseQuickStrip.hidden = false;
+    elements.defenseQuickStrip.setAttribute("data-tone", "warn");
+    elements.quickDefenseLabel.textContent = "Override Active · Forms Exposed";
+    elements.btnQuickLock.textContent = "Re-Lock Shield";
+    return;
+  }
+
+  if (verdict === "critical" || manualLocked || totalBlocked > 0 || verdict === "suspicious") {
+    elements.defenseQuickStrip.hidden = false;
+    elements.defenseQuickStrip.setAttribute(
+      "data-tone",
+      verdict === "critical" || manualLocked ? "crit" : "warn"
+    );
+    if (verdict === "critical") {
+      elements.quickDefenseLabel.textContent =
+        totalBlocked > 0
+          ? `Critical Shield Locked · ${totalBlocked} Attempt${totalBlocked === 1 ? "" : "s"} Blocked`
+          : "Critical Shield Active · Inputs Locked";
+      elements.btnQuickLock.hidden = true;
+    } else {
+      elements.btnQuickLock.hidden = false;
+      elements.quickDefenseLabel.textContent = manualLocked
+        ? "Manual Form Lock Engaged"
+        : popupState.defenseMode === "strict"
+          ? "Strict Defense Engaged on Suspicious Page"
+          : "Suspicious Page · Form Lock Available";
+      elements.btnQuickLock.textContent = manualLocked ? "Unlock Forms" : "Lock Forms";
+    }
+    return;
+  }
+
+  elements.defenseQuickStrip.hidden = true;
+}
+
+function renderDefensePanel(assessment) {
+  const stats = popupState.defenseStats;
+  const totalBlocked = Number(stats.total_blocked) || 0;
+  elements.defBlockedSubmits.textContent = String(stats.blocked_submits || 0);
+  elements.defBlockedPastes.textContent = String(stats.blocked_pastes || 0);
+  elements.defBlockedTamper.textContent = String(stats.blocked_tamper || 0);
+
+  if (totalBlocked > 0) {
+    elements.tabDefenseBadge.hidden = false;
+    elements.tabDefenseBadge.textContent = String(totalBlocked);
+  } else {
+    elements.tabDefenseBadge.hidden = true;
+  }
+
+  const isBalanced = popupState.defenseMode !== "strict";
+  elements.btnModeBalanced.classList.toggle("is-active", isBalanced);
+  elements.btnModeStrict.classList.toggle("is-active", !isBalanced);
+
+  const verdict = assessment?.verdict || "safe";
+  if (!popupState.protectionEnabled) {
+    elements.defShieldState.textContent = "PAUSED";
+  } else if (popupState.bypassed) {
+    elements.defShieldState.textContent = "BYPASSED";
+  } else if (verdict === "critical") {
+    elements.defShieldState.textContent = "ACTIVE LOCK";
+  } else if (stats.manual_lock) {
+    elements.defShieldState.textContent = "MANUAL LOCK";
+  } else if (!isBalanced && verdict === "suspicious") {
+    elements.defShieldState.textContent = "STRICT LOCK";
+  } else if (verdict === "suspicious") {
+    elements.defShieldState.textContent = "CAUTION";
+  } else {
+    elements.defShieldState.textContent = "MONITORING";
+  }
+
+  elements.btnManualLockTab.disabled = popupState.unsupported || !popupState.protectionEnabled;
+  elements.btnManualLockTab.textContent = stats.manual_lock
+    ? "Release Manual Form Lock"
+    : "Lock Page Forms Now";
+  elements.btnRelockBypass.hidden = !popupState.bypassed;
+
+  const urlFeatures = assessment?.url_features || {};
+  const domSignals = assessment?.dom_signals || {};
+  const forms = Array.isArray(assessment?.forms_extracted) ? assessment.forms_extracted : [];
+  const hiddenIframes = Array.isArray(domSignals.hidden_iframes) ? domSignals.hidden_iframes.length : 0;
+  const obfuscatedScripts = Number(domSignals.obfuscated_script_count) || 0;
+  const mismatchedLinks = Array.isArray(domSignals.mismatched_links) ? domSignals.mismatched_links.length : 0;
+  const crossOriginForms = forms.filter((f) => f?.cross_origin).length;
+  const subdomainCount = Number(urlFeatures.subdomain_count) || 0;
+  const entropy = Number(urlFeatures.shannon_entropy) || 0;
+  elements.defEntropyBadge.textContent = `ENTROPY ${entropy.toFixed(2)}`;
+
+  const matrixCells = [
+    ["HIDDEN IFRAMES", hiddenIframes, hiddenIframes > 0],
+    ["OBFUS SCRIPTS", obfuscatedScripts, obfuscatedScripts > 0],
+    ["SPOOFED LINKS", mismatchedLinks, mismatchedLinks > 0],
+    ["X-ORIGIN FORMS", crossOriginForms, crossOriginForms > 0],
+    ["SUBDOMAINS", subdomainCount, subdomainCount >= 3],
+    ["IP LITERAL", urlFeatures.ip_literal ? "YES" : "NO", Boolean(urlFeatures.ip_literal)],
+  ];
+  elements.defDomMatrix.replaceChildren();
+  for (const [label, val, hot] of matrixCells) {
+    const cell = document.createElement("div");
+    cell.className = "dom-cell";
+    cell.setAttribute("data-hot", String(Boolean(hot)));
+    const lbl = document.createElement("span");
+    lbl.textContent = label;
+    const strong = document.createElement("strong");
+    strong.textContent = String(val);
+    cell.append(lbl, strong);
+    elements.defDomMatrix.appendChild(cell);
+  }
+
+  elements.defQueryChips.replaceChildren();
+  const qParams = assessment?.query_params && typeof assessment.query_params === "object"
+    ? Object.entries(assessment.query_params)
+    : [];
+  if (qParams.length === 0) {
+    const chip = document.createElement("span");
+    chip.className = "query-chip";
+    chip.textContent = "Query Params: none";
+    elements.defQueryChips.appendChild(chip);
+  } else {
+    for (const [k, v] of qParams.slice(0, 8)) {
+      const chip = document.createElement("span");
+      chip.className = "query-chip";
+      chip.textContent = `${k}=${String(v).slice(0, 32)}`;
+      elements.defQueryChips.appendChild(chip);
+    }
+  }
 }
 
 function formatVerdictBadgeLabel(verdict) {
@@ -403,6 +657,16 @@ function renderLastQrCard(lastQr) {
   elements.qrLatestSummary.textContent = lastQr.summary || "Decoded QR payload.";
   elements.qrLatestVerdict.textContent = formatQrBadgeText(lastQr);
   elements.qrLatestVerdict.setAttribute("data-verdict", lastQr.verdict || "text");
+
+  if (lastQr.upi && lastQr.upi.is_upi) {
+    elements.qrUpiGrid.hidden = false;
+    elements.qrUpiVpa.textContent = lastQr.upi.payee_vpa || "n/a";
+    elements.qrUpiAmt.textContent = `${lastQr.upi.currency || "INR"} ${lastQr.upi.amount ?? 0}`;
+    elements.qrUpiName.textContent = lastQr.upi.payee_name || "Unlisted";
+    elements.qrUpiMatch.textContent = lastQr.upi.payee_domain_match ? "Verified Match" : "Mismatch / Unverified";
+  } else {
+    elements.qrUpiGrid.hidden = true;
+  }
 }
 
 function renderPageQrsList(records) {
@@ -478,7 +742,16 @@ function renderTelemetryState(response) {
   popupState.tabId = response?.tabId ?? null;
   popupState.assessment = response?.assessment ?? null;
   popupState.unsupported = Boolean(response?.unsupported);
+  popupState.bypassed = Boolean(response?.bypassed);
   popupState.protectionEnabled = response?.protectionEnabled !== false;
+  popupState.defenseMode = response?.defenseMode === "strict" ? "strict" : "balanced";
+  popupState.defenseStats = response?.defenseStats || {
+    blocked_submits: 0,
+    blocked_pastes: 0,
+    blocked_tamper: 0,
+    total_blocked: 0,
+    manual_lock: false,
+  };
 
   elements.toggleProtection.checked = popupState.protectionEnabled;
   elements.protectionLabel.textContent = popupState.protectionEnabled ? "ON" : "OFF";
@@ -497,6 +770,7 @@ function renderTelemetryState(response) {
         ? "LOCAL GUARD"
         : "STANDBY";
 
+  renderProtocolPill(assessment?.url);
   elements.targetDomain.textContent = assessment?.domain || "unknown";
   elements.targetUrl.textContent = assessment?.url || "No active web URL";
   elements.targetUrl.title = assessment?.url || "";
@@ -509,10 +783,13 @@ function renderTelemetryState(response) {
     assessment?.summary || "No phishing signals detected on this page.";
 
   const pageQrs = Array.isArray(response?.pageQrs) ? response.pageQrs : [];
+  renderVectorBars(assessment);
   renderFlags(assessment, popupState.unsupported);
   renderExtractedForms(assessment, popupState.unsupported);
   renderPageQrsList(pageQrs);
   renderMiniTelemetry(assessment, pageQrs, popupState.unsupported);
+  renderQuickDefenseStrip(assessment);
+  renderDefensePanel(assessment);
   renderLastQrCard(response?.lastQr);
 
   if (response?.bypassed) {
@@ -570,6 +847,50 @@ async function handleProtectionToggleChange() {
     );
   } finally {
     elements.toggleProtection.disabled = false;
+  }
+}
+
+async function handleDefenseModeChange(mode) {
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "PHISHLENS_SET_DEFENSE_MODE",
+      mode,
+      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : getExplicitTabId(),
+    });
+    if (response?.ok) {
+      await loadPopupTelemetry(false);
+    }
+  } catch {
+    // Non-fatal UI refresh error.
+  }
+}
+
+async function handleManualLockToggle(locked) {
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "PHISHLENS_SET_MANUAL_LOCK",
+      locked: Boolean(locked),
+      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : getExplicitTabId(),
+    });
+    if (response?.ok) {
+      await loadPopupTelemetry(false);
+    }
+  } catch {
+    // Non-fatal toggle error.
+  }
+}
+
+async function handleClearBypassRelock() {
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "PHISHLENS_CLEAR_TAB_BYPASS",
+      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : getExplicitTabId(),
+    });
+    if (response?.ok) {
+      await loadPopupTelemetry(false);
+    }
+  } catch {
+    // Ignore transient reload error.
   }
 }
 
@@ -739,7 +1060,58 @@ elements.toggleProtection.addEventListener("change", () => {
 
 elements.tabBtnShield.addEventListener("click", () => switchTab("shield"));
 elements.tabBtnQr.addEventListener("click", () => switchTab("qr"));
+elements.tabBtnDefense.addEventListener("click", () => switchTab("defense"));
 elements.chipQrBtn.addEventListener("click", () => switchTab("qr"));
+elements.btnOpenDefenseTab.addEventListener("click", () => switchTab("defense"));
+
+elements.btnCopyUrl.addEventListener("click", () => {
+  if (popupState.assessment?.url) {
+    void navigator.clipboard.writeText(popupState.assessment.url).catch(() => {});
+    setFeedbackStatus("Copied target URL to clipboard.", "ok");
+  }
+});
+
+elements.btnQuickLock.addEventListener("click", () => {
+  if (popupState.bypassed) {
+    void handleClearBypassRelock();
+  } else {
+    void handleManualLockToggle(!popupState.defenseStats.manual_lock);
+  }
+});
+
+elements.btnManualLockTab.addEventListener("click", () => {
+  void handleManualLockToggle(!popupState.defenseStats.manual_lock);
+});
+
+elements.btnRelockBypass.addEventListener("click", () => {
+  void handleClearBypassRelock();
+});
+
+elements.btnModeBalanced.addEventListener("click", () => {
+  void handleDefenseModeChange("balanced");
+});
+
+elements.btnModeStrict.addEventListener("click", () => {
+  void handleDefenseModeChange("strict");
+});
+
+elements.btnExportForensics.addEventListener("click", () => {
+  const snapshot = {
+    url: popupState.assessment?.url || "",
+    domain: popupState.assessment?.domain || "",
+    verdict: popupState.assessment?.verdict || "safe",
+    risk_score: popupState.assessment?.risk_score ?? 0,
+    defense_mode: popupState.defenseMode,
+    defense_stats: popupState.defenseStats,
+    vector_breakdown: popupState.assessment?.vector_breakdown || {},
+    dom_signals: popupState.assessment?.dom_signals || {},
+    forms_extracted: popupState.assessment?.forms_extracted || [],
+    flags: popupState.assessment?.flags || [],
+    exported_at: new Date().toISOString(),
+  };
+  void copyTextWithButtonFeedback(JSON.stringify(snapshot, null, 2), elements.btnExportForensics);
+  elements.defForensicsNote.textContent = "Copied sanitized forensic JSON snapshot to clipboard.";
+});
 
 elements.btnRescan.addEventListener("click", () => {
   void loadPopupTelemetry(true);
@@ -818,4 +1190,4 @@ elements.btnScanPageQrs.addEventListener("click", () => {
 
 void loadPopupTelemetry(false);
 
-// What we have coded so far: Upgraded popup.js with protection toggle switch, LOW/MEDIUM/HIGH badge mapping, collapsible DOM flags & extracted forms, and Capture Visible Tab QR scanning.
+// What we have coded so far: Upgraded Cyber-HUD popup.js supporting Live Shield, Scan QR (UPI forensics + screen capture), and Active Defense posture/telemetry/manual-lock console.

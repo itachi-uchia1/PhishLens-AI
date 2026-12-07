@@ -3,38 +3,64 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PhishLens AI — Verification Test Lab</title>
+    <title>PhishLens AI — Active Defense &amp; Security Test Lab</title>
     <style>
       body {
         margin: 0;
         min-height: 100vh;
-        background: #060a13;
+        background:
+          radial-gradient(circle at 50% 0%, rgba(14, 165, 233, 0.16), transparent 48%),
+          #050912;
         color: #f8fafc;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
         display: flex;
         align-items: center;
         justify-content: center;
         padding: 28px;
       }
       .wrap {
-        width: min(760px, 100%);
-        background: rgba(15, 23, 42, 0.9);
-        border: 1px solid rgba(148, 163, 184, 0.2);
+        width: min(860px, 100%);
+        background: rgba(13, 20, 38, 0.94);
+        border: 1px solid rgba(56, 189, 248, 0.24);
         border-radius: 18px;
-        padding: 28px;
+        padding: 26px 28px;
+        box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65);
+      }
+      .top-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 14px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+      }
+      .kicker {
+        font: 800 11px/1 ui-monospace, monospace;
+        letter-spacing: 0.1em;
+        color: #38bdf8;
+        margin-bottom: 6px;
       }
       h1 {
-        margin: 0 0 8px;
+        margin: 0 0 6px;
         font-size: 24px;
       }
+      .status-pill {
+        padding: 6px 11px;
+        border-radius: 999px;
+        font: 700 11px/1 ui-monospace, monospace;
+        background: rgba(16, 185, 129, 0.16);
+        border: 1px solid rgba(16, 185, 129, 0.45);
+        color: #6ee7b7;
+      }
       p {
-        margin: 0 0 20px;
+        margin: 0 0 18px;
         color: #94a3b8;
         line-height: 1.5;
+        font-size: 13.8px;
       }
       .grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
         gap: 14px;
       }
       .card {
@@ -42,72 +68,98 @@
         text-decoration: none;
         color: inherit;
         padding: 16px;
-        border-radius: 12px;
-        background: rgba(30, 41, 59, 0.55);
+        border-radius: 13px;
+        background: rgba(30, 41, 59, 0.56);
         border: 1px solid rgba(148, 163, 184, 0.22);
-        transition: transform 0.14s ease, border-color 0.14s ease;
+        transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
       }
       .card:hover {
         transform: translateY(-2px);
         border-color: #38bdf8;
+        box-shadow: 0 10px 26px rgba(2, 132, 199, 0.18);
       }
       .badge {
         display: inline-block;
-        font: 700 11px/1 ui-monospace, monospace;
+        font: 800 10.5px/1 ui-monospace, monospace;
         padding: 4px 8px;
         border-radius: 999px;
         margin-bottom: 10px;
       }
-      .b-crit { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
-      .b-susp { background: rgba(245, 158, 11, 0.2); color: #fde68a; }
-      .b-safe { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
-      .b-qr { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+      .b-crit { background: rgba(239, 68, 68, 0.22); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; }
+      .b-susp { background: rgba(245, 158, 11, 0.22); border: 1px solid rgba(245, 158, 11, 0.4); color: #fde68a; }
+      .b-safe { background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.4); color: #6ee7b7; }
+      .b-qr { background: rgba(56, 189, 248, 0.2); border: 1px solid rgba(56, 189, 248, 0.4); color: #7dd3fc; }
       h2 {
         margin: 0 0 6px;
         font-size: 16px;
       }
       .desc {
-        font-size: 13px;
+        font-size: 12.8px;
         color: #cbd5e1;
         line-height: 1.45;
       }
+      .checklist {
+        margin-top: 20px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.78);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        font-size: 12.5px;
+        color: #cbd5e1;
+        line-height: 1.5;
+      }
+      .checklist strong { color: #f8fafc; }
     </style>
   </head>
   <body>
     <main class="wrap">
-      <h1>PhishLens AI — Extension Test Suite</h1>
+      <div class="top-row">
+        <div>
+          <div class="kicker">PHISHLENS AI · MV3 FRONTEND &amp; ACTIVE DEFENSE LAB</div>
+          <h1>Interactive Security Test Suite</h1>
+        </div>
+        <span class="status-pill">MOCK HARNESS ONLINE</span>
+      </div>
       <p>
-        Load the unpacked MV3 extension from <code>extension/</code>, ensure mock servers are
-        running, and test each threat scenario below.
+        Load the unpacked MV3 extension from <code>extension/</code> in <code>chrome://extensions</code>,
+        keep mock servers running, and verify active defense locking, the 3-tab Cyber-HUD, Strict Guard mode,
+        and 5-pass offline QR inspection across the fixtures below.
       </p>
       <section class="grid">
         <a class="card" href="/test-phishing.html">
-          <span class="badge b-crit">HIGH RISK</span>
+          <span class="badge b-crit">HIGH RISK · 100</span>
           <h2>test-phishing.html</h2>
-          <div class="desc">Full preproduction fixture: password/email/card/tel form, hidden iframe, obfuscated script, mismatched link &amp; QR.</div>
+          <div class="desc">Full preproduction trap: password/email/card/tel cross-origin form, hidden iframe, obfuscated script, spoofed link &amp; embedded QR.</div>
         </a>
         <a class="card" href="/test-scam.html">
-          <span class="badge b-crit">CRITICAL</span>
+          <span class="badge b-crit">CRITICAL · LOCK</span>
           <h2>test-scam.html</h2>
-          <div class="desc">Triggers critical score, red overlay shield, and locks submit &amp; PIN inputs until checkbox override.</div>
+          <div class="desc">Verifies red Shadow DOM Shield, submit/paste/PIN locking, live blocked-attempt counter, checkbox-gated Override, and Re-Lock pill.</div>
         </a>
         <a class="card" href="/test-suspicious.html">
-          <span class="badge b-susp">SUSPICIOUS</span>
+          <span class="badge b-susp">SUSPICIOUS · MEDIUM</span>
           <h2>test-suspicious.html</h2>
-          <div class="desc">Triggers mid-range amber gauge and signal flags inside the popup HUD.</div>
+          <div class="desc">Triggers amber caution banner with interactive <strong>Lock Forms</strong> button, plus Strict Guard auto-lock verification in the Defense tab.</div>
         </a>
         <a class="card" href="/test-safe.html">
-          <span class="badge b-safe">SAFE</span>
+          <span class="badge b-safe">SAFE · LOW</span>
           <h2>test-safe.html</h2>
-          <div class="desc">Clean benign fixture triggering emerald SAFE gauge with zero errors.</div>
+          <div class="desc">Clean benign fixture verifying emerald SAFE gauge, clear vector bars, zero overlays, and zero console errors.</div>
         </a>
         <a class="card" href="/test-qr.html">
-          <span class="badge b-qr">QR SCAN</span>
+          <span class="badge b-qr">QR SCAN · 4 CODES</span>
           <h2>test-qr.html</h2>
-          <div class="desc">Real scannable QR images. Right-click any image → "Scan QR with PhishLens".</div>
+          <div class="desc">Scannable QR gallery (Phishing URL, GitHub Safe, Plain Text, and UPI Lure). Test right-click <em>Scan QR with PhishLens</em> or <strong>Capture Visible Tab QR</strong>.</div>
         </a>
       </section>
+      <div class="checklist">
+        <strong>Try the New Active Defense &amp; Cyber-HUD Features:</strong>
+        Open the toolbar popup &rarr; inspect the <strong>4-bar Threat Vector Breakdown</strong> on <strong>Live Shield</strong>,
+        inspect decoded <strong>UPI Payee VPA &amp; Amount</strong> in <strong>Scan QR</strong>,
+        and switch to the new <strong>Defense</strong> tab to test <strong>Balanced vs. Strict Guard</strong>, <strong>Lock Page Forms Now</strong>,
+        live <strong>Blocked Submits / Pastes / Tamper Re-Locks</strong> counters, and <strong>Copy Forensic JSON</strong>.
+      </div>
     </main>
   </body>
 </html>
-<!-- What we have coded so far: Created test-pages/index.html linking all PhishLens verification scenarios. -->
+<!-- What we have coded so far: Upgraded test-pages/index.html presenting all 5 verification scenarios and Cyber-HUD/Active-Defense testing guide. -->

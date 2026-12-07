@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PhishLens AI — QR Scanner Test Bench</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #060a13;
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 28px;
+      }
+      .wrap {
+        width: min(820px, 100%);
+        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid rgba(56, 189, 248, 0.25);
+        border-radius: 16px;
+        padding: 26px;
+      }
+      h1 { margin: 0 0 8px; font-size: 22px; }
+      p.intro { margin: 0 0 22px; color: #94a3b8; font-size: 14px; }
+      .qr-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        gap: 18px;
+      }
+      .qr-card {
+        background: rgba(30, 41, 59, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 12px;
+        padding: 16px;
+        text-align: center;
+      }
+      .qr-card img {
+        width: 200px;
+        height: 200px;
+        border-radius: 8px;
+        background: #ffffff;
+        padding: 8px;
+        display: block;
+        margin: 0 auto 12px;
+      }
+      .qr-card h2 {
+        margin: 0 0 6px;
+        font-size: 15px;
+      }
+      .qr-card code {
+        display: block;
+        font-size: 11.5px;
+        color: #7dd3fc;
+        word-break: break-all;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <h1>QR Payload Context-Menu Test Bench</h1>
+      <p class="intro">
+        Right-click any QR image below and select <strong>"Scan QR with PhishLens"</strong> to
+        decode its payload and inspect the instant alert &amp; ML risk verdict.
+      </p>
+      <section class="qr-grid">
+        <article class="qr-card">
+          <img id="qr-phish-img" src="qr-phish.png" alt="Phishing URL QR Code" />
+          <h2>Phishing QR Payload</h2>
+          <code>http://127.0.0.1:8000/test-scam.html</code>
+        </article>
+        <article class="qr-card">
+          <img id="qr-safe-img" src="qr-safe.png" alt="Safe GitHub URL QR Code" />
+          <h2>Safe URL QR Payload</h2>
+          <code>https://github.com/PhishLens-AI</code>
+        </article>
+        <article class="qr-card">
+          <img id="qr-text-img" src="qr-text.png" alt="Plain Text QR Code" />
+          <h2>Plain Text QR Payload</h2>
+          <code>PHISHLENS-QR-OK: Verified Payload 2026</code>
+        </article>
+        <article class="qr-card">
+          <img id="qr-upi-img" src="qr-upi.png" alt="UPI Payment Scam QR Code" />
+          <h2>UPI Lure QR Payload</h2>
+          <code>upi://pay?pa=kycrefund@fakebank&amp;pn=UrgentKYCRefund&amp;am=4999&amp;cu=INR</code>
+        </article>
+      </section>
+    </main>
+  </body>
+</html>
+<!-- What we have coded so far: Created test-qr.html presenting real phishing, safe URL, and plain-text QR images for context-menu scanning. -->

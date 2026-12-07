@@ -162,3 +162,27 @@ Automated record of workspace checkpoints created before, during, and after task
 - **Changed Files (1)**:
   - `docs/PhishLens-AI_PreProduction_Report.pdf`
 
+## ckpt-010 — Pre-frontend and active-defense upgrade baseline
+- **Timestamp (UTC)**: 2026-12-07T02:30:05Z
+- **Mode**: `snapshot`
+- **Status**: `in-progress`
+- **Snapshot**: `.checkpoints/snapshots/ckpt-010_pre-frontend-and-active-defense-upgr`
+- **Summary**: Baseline before major frontend HUD and active defense hardening upgrade
+- **Changed Files (16)**:
+  - `README.md`
+  - `background.js`
+  - `content.js`
+  - `docs/STEP_LOG.md`
+  - `lib/analyzer.js`
+  - `lib/heuristics.js`
+  - `manifest.json`
+  - `offscreen.js`
+  - `popup.css`
+  - `popup.html`
+  - `popup.js`
+  - `scripts/package_extension.py`
+  - `test-pages/index.html`
+  - `tests/config-and-manifest.test.mjs`
+  - `tests/heuristics-and-analyzer.test.mjs`
+  - `tests/qr-and-dom.test.mjs`
+

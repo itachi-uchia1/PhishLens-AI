@@ -9,6 +9,7 @@
   <body data-verdict="safe">
     <div class="hud-shell">
       <div class="ambient-glow" aria-hidden="true"></div>
+      <div class="grid-vignette" aria-hidden="true"></div>
 
       <header class="hud-header">
         <div class="brand-lockup">
@@ -28,7 +29,7 @@
             <div class="brand-title">
               PhishLens <span class="brand-ai">AI</span>
             </div>
-            <div class="brand-sub">MV3 Defense &amp; QR Inspector</div>
+            <div class="brand-sub">MV3 Active Defense &amp; QR HUD</div>
           </div>
         </div>
 
@@ -86,13 +87,30 @@
           <span>Scan QR</span>
           <span id="tab-qr-count" class="tab-badge" hidden>0</span>
         </button>
+        <button
+          id="tab-btn-defense"
+          class="hud-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-defense"
+        >
+          <span>Defense</span>
+          <span id="tab-defense-badge" class="tab-badge tab-badge-warn" hidden>0</span>
+        </button>
       </nav>
 
       <main id="panel-shield" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-shield">
         <section class="target-strip" aria-label="Scanned page target">
-          <span class="target-label">TARGET</span>
+          <span id="target-proto" class="proto-pill" data-proto="https">HTTPS</span>
           <span id="target-domain" class="target-domain">...</span>
           <span id="target-url" class="target-url" title="">Waiting for tab...</span>
+          <button id="btn-copy-url" class="mini-icon-btn" type="button" title="Copy scanned URL" aria-label="Copy scanned URL">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none">
+              <rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="2" />
+            </svg>
+          </button>
         </section>
 
         <section class="gauge-card" aria-label="Risk gauge">
@@ -151,6 +169,25 @@
             Analyzing page DOM and origin telemetry...
           </p>
 
+          <div class="vector-bars" aria-label="Threat vector breakdown">
+            <div class="vbar-cell">
+              <div class="vbar-head"><span>URL</span><span id="vec-url-val">0%</span></div>
+              <div class="vbar-track"><div id="vec-url-fill" class="vbar-fill"></div></div>
+            </div>
+            <div class="vbar-cell">
+              <div class="vbar-head"><span>DOM</span><span id="vec-dom-val">0%</span></div>
+              <div class="vbar-track"><div id="vec-dom-fill" class="vbar-fill"></div></div>
+            </div>
+            <div class="vbar-cell">
+              <div class="vbar-head"><span>FORMS</span><span id="vec-form-val">0%</span></div>
+              <div class="vbar-track"><div id="vec-form-fill" class="vbar-fill"></div></div>
+            </div>
+            <div class="vbar-cell">
+              <div class="vbar-head"><span>QR</span><span id="vec-qr-val">0%</span></div>
+              <div class="vbar-track"><div id="vec-qr-fill" class="vbar-fill"></div></div>
+            </div>
+          </div>
+
           <div class="mini-telemetry">
             <div class="mini-cell">
               <span class="mini-label">ORIGIN</span>
@@ -166,6 +203,14 @@
             </button>
           </div>
         </section>
+
+        <div id="defense-quick-strip" class="defense-quick-strip" hidden>
+          <span id="quick-defense-label" class="quick-defense-label">Active Defense Ready</span>
+          <div class="quick-defense-btns">
+            <button id="btn-quick-lock" class="quick-btn" type="button">Lock Forms</button>
+            <button id="btn-open-defense-tab" class="quick-btn quick-btn-sec" type="button">Inspect</button>
+          </div>
+        </div>
 
         <details id="flags-details" class="accordion-card" open>
           <summary class="accordion-summary">
@@ -216,7 +261,7 @@
             </button>
           </div>
           <div id="feedback-status" class="feedback-status" role="status" aria-live="polite">
-            Use Scan QR tab to capture the screen or upload a QR image.
+            Use Scan QR to inspect QR images or Defense tab for active form controls.
           </div>
         </footer>
       </main>
@@ -242,6 +287,7 @@
           <span class="reticle tr"></span>
           <span class="reticle bl"></span>
           <span class="reticle br"></span>
+          <span class="scan-beam" aria-hidden="true"></span>
 
           <svg class="qr-drop-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" aria-hidden="true">
             <path
@@ -252,7 +298,7 @@
             />
           </svg>
           <div class="qr-drop-title">Drop, Paste (Ctrl+V), or Browse QR Image</div>
-          <div class="qr-drop-sub">Bundled jsQR offline decoder + instant threat check</div>
+          <div class="qr-drop-sub">Bundled jsQR 5-pass offline decoder + UPI/URL risk audit</div>
           <input id="qr-file-input" type="file" accept="image/*" hidden />
         </div>
 
@@ -266,6 +312,12 @@
             <span id="qr-latest-verdict" class="qr-badge">DECODED</span>
           </div>
           <p id="qr-latest-content" class="qr-content"></p>
+          <div id="qr-upi-grid" class="upi-grid" hidden>
+            <div class="upi-cell"><span>PAYEE VPA</span><strong id="qr-upi-vpa">--</strong></div>
+            <div class="upi-cell"><span>AMOUNT</span><strong id="qr-upi-amt">--</strong></div>
+            <div class="upi-cell"><span>NAME</span><strong id="qr-upi-name">--</strong></div>
+            <div class="upi-cell"><span>ORIGIN MATCH</span><strong id="qr-upi-match">--</strong></div>
+          </div>
           <div class="qr-card-meta">
             <span id="qr-latest-summary" class="qr-summary-text"></span>
             <button id="btn-copy-latest-qr" class="copy-btn" type="button">Copy</button>
@@ -278,9 +330,72 @@
 
         <ul id="page-qrs-list" class="page-qrs-list"></ul>
       </section>
+
+      <section id="panel-defense" class="tab-panel" hidden role="tabpanel" aria-labelledby="tab-btn-defense">
+        <div class="defense-card">
+          <div class="section-header">
+            <span class="section-title">ACTIVE DEFENSE POSTURE</span>
+            <span id="def-shield-state" class="count-badge">MONITORING</span>
+          </div>
+
+          <div class="mode-switch-group" role="group" aria-label="Active defense posture mode">
+            <button id="btn-mode-balanced" class="mode-btn is-active" type="button" data-mode="balanced">
+              <strong>Balanced</strong>
+              <span>Locks HIGH risk · Cautions MEDIUM</span>
+            </button>
+            <button id="btn-mode-strict" class="mode-btn" type="button" data-mode="strict">
+              <strong>Strict Guard</strong>
+              <span>Auto-locks HIGH &amp; MEDIUM forms</span>
+            </button>
+          </div>
+
+          <div class="defense-counters">
+            <div class="def-stat">
+              <span class="mini-label">SUBMITS BLOCKED</span>
+              <span id="def-blocked-submits" class="def-val">0</span>
+            </div>
+            <div class="def-stat">
+              <span class="mini-label">PASTES BLOCKED</span>
+              <span id="def-blocked-pastes" class="def-val">0</span>
+            </div>
+            <div class="def-stat">
+              <span class="mini-label">TAMPER RE-LOCKS</span>
+              <span id="def-blocked-tamper" class="def-val">0</span>
+            </div>
+          </div>
+
+          <div class="defense-actions-row">
+            <button id="btn-manual-lock-tab" class="qr-primary-btn" type="button">
+              Lock Page Forms Now
+            </button>
+            <button id="btn-relock-bypass" class="sweep-btn" type="button" hidden>
+              Re-Lock Bypassed Shield
+            </button>
+          </div>
+        </div>
+
+        <div class="defense-card">
+          <div class="section-header">
+            <span class="section-title">DOM &amp; LEXICAL TELEMETRY</span>
+            <span id="def-entropy-badge" class="count-badge">ENTROPY 0.00</span>
+          </div>
+          <div id="def-dom-matrix" class="dom-matrix"></div>
+          <div id="def-query-chips" class="query-chips"></div>
+        </div>
+
+        <div class="defense-card">
+          <div class="section-header">
+            <span class="section-title">FORENSIC SNAPSHOT</span>
+            <button id="btn-export-forensics" class="copy-btn" type="button">Copy JSON</button>
+          </div>
+          <p id="def-forensics-note" class="qr-summary-text">
+            Export sanitized telemetry (URL, verdict, threat vectors, DOM signals, forms, blocked counters).
+          </p>
+        </div>
+      </section>
     </div>
 
     <script type="module" src="popup.js"></script>
   </body>
 </html>
-<!-- What we have coded so far: Upgraded Cyber-HUD popup.html with protection toggle, collapsible DOM flags & extracted forms, and Capture Visible Tab QR scanner. -->
+<!-- What we have coded so far: Upgraded 3-tab Cyber-HUD popup.html with protocol badge, threat vector breakdown bars, UPI forensics grid, and Active Defense command panel. -->

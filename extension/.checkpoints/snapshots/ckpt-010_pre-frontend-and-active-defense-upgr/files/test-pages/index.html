@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PhishLens AI — Verification Test Lab</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #060a13;
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 28px;
+      }
+      .wrap {
+        width: min(760px, 100%);
+        background: rgba(15, 23, 42, 0.9);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 18px;
+        padding: 28px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+      }
+      p {
+        margin: 0 0 20px;
+        color: #94a3b8;
+        line-height: 1.5;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 14px;
+      }
+      .card {
+        display: block;
+        text-decoration: none;
+        color: inherit;
+        padding: 16px;
+        border-radius: 12px;
+        background: rgba(30, 41, 59, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        transition: transform 0.14s ease, border-color 0.14s ease;
+      }
+      .card:hover {
+        transform: translateY(-2px);
+        border-color: #38bdf8;
+      }
+      .badge {
+        display: inline-block;
+        font: 700 11px/1 ui-monospace, monospace;
+        padding: 4px 8px;
+        border-radius: 999px;
+        margin-bottom: 10px;
+      }
+      .b-crit { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+      .b-susp { background: rgba(245, 158, 11, 0.2); color: #fde68a; }
+      .b-safe { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+      .b-qr { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+      h2 {
+        margin: 0 0 6px;
+        font-size: 16px;
+      }
+      .desc {
+        font-size: 13px;
+        color: #cbd5e1;
+        line-height: 1.45;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <h1>PhishLens AI — Extension Test Suite</h1>
+      <p>
+        Load the unpacked MV3 extension from <code>extension/</code>, ensure mock servers are
+        running, and test each threat scenario below.
+      </p>
+      <section class="grid">
+        <a class="card" href="/test-phishing.html">
+          <span class="badge b-crit">HIGH RISK</span>
+          <h2>test-phishing.html</h2>
+          <div class="desc">Full preproduction fixture: password/email/card/tel form, hidden iframe, obfuscated script, mismatched link &amp; QR.</div>
+        </a>
+        <a class="card" href="/test-scam.html">
+          <span class="badge b-crit">CRITICAL</span>
+          <h2>test-scam.html</h2>
+          <div class="desc">Triggers critical score, red overlay shield, and locks submit &amp; PIN inputs until checkbox override.</div>
+        </a>
+        <a class="card" href="/test-suspicious.html">
+          <span class="badge b-susp">SUSPICIOUS</span>
+          <h2>test-suspicious.html</h2>
+          <div class="desc">Triggers mid-range amber gauge and signal flags inside the popup HUD.</div>
+        </a>
+        <a class="card" href="/test-safe.html">
+          <span class="badge b-safe">SAFE</span>
+          <h2>test-safe.html</h2>
+          <div class="desc">Clean benign fixture triggering emerald SAFE gauge with zero errors.</div>
+        </a>
+        <a class="card" href="/test-qr.html">
+          <span class="badge b-qr">QR SCAN</span>
+          <h2>test-qr.html</h2>
+          <div class="desc">Real scannable QR images. Right-click any image → "Scan QR with PhishLens".</div>
+        </a>
+      </section>
+    </main>
+  </body>
+</html>
+<!-- What we have coded so far: Created test-pages/index.html linking all PhishLens verification scenarios. -->

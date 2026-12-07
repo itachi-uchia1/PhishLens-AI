@@ -11,23 +11,29 @@
  * - warning.js -> background.js (`PHISHLENS_CLOSE_UNSAFE_TAB`):
  *     Navigates back/closes tab when user clicks "Go Back to Safety" on a single-entry tab.
  * - popup.js -> background.js:
- *     `PHISHLENS_GET_POPUP_STATE`        -> returns active tab assessment, bypass state, protection toggle, page QRs, last QR.
+ *     `PHISHLENS_GET_POPUP_STATE`        -> returns active tab assessment, bypass state, protection toggle, defense mode/stats, page QRs, last QR.
  *     `PHISHLENS_SET_PROTECTION`         -> persists active protection toggle in chrome.storage.local & updates tabs/badges.
+ *     `PHISHLENS_SET_DEFENSE_MODE`       -> persists "balanced" vs "strict" defense posture and re-arms tabs immediately.
+ *     `PHISHLENS_SET_MANUAL_LOCK`        -> locks/unlocks sensitive forms on the active tab on demand.
  *     `PHISHLENS_CAPTURE_VISIBLE_TAB_QR` -> captures visible tab screenshot (`captureVisibleTab`), decodes QR, runs `analyzeThreat`.
  *     `PHISHLENS_SCAN_QR_DATA_URL`       -> decodes uploaded/pasted QR image and runs `analyzeThreat`.
  *     `PHISHLENS_SCAN_PAGE_QRS`          -> sweeps active tab `<img>`/`<canvas>` candidates for QR payloads.
  *     `PHISHLENS_SUBMIT_FEEDBACK`        -> records `confirm_scam` or `false_alarm` to CONFIG.BACKEND_API_URL.
+ * - content.js -> background.js (`PHISHLENS_RECORD_DEFENSE_EVENT`):
+ *     Records blocked submits, clipboard pastes, and tamper attempts into chrome.storage.session.
  */
 
 import { CONFIG } from "./config.js";
 import {
   buildQrScanRecord,
+  computeThreatVectorBreakdown,
   extractDomain,
   extractUrlFeatures,
   isAnalyzableUrl,
   isImageDataUrl,
   isValidUserAction,
   normalizeAssessment,
+  normalizeDefenseStats,
   parseUrlSafe,
   RISK_LEVELS,
 } from "./lib/analyzer.js";
@@ -39,12 +45,15 @@ const OFFSCREEN_PATH = "offscreen.html";
 const SESSION_TAB_PREFIX = "phishlens_tab_";
 const SESSION_PAGE_QRS_PREFIX = "phishlens_page_qrs_";
 const SESSION_BYPASS_PREFIX = "phishlens_bypass_";
+const SESSION_DEFENSE_PREFIX = "phishlens_defense_";
 const SESSION_QR_KEY = "phishlens_last_qr";
 const LOCAL_PROTECTION_KEY = "phishlens_protection_enabled";
+const LOCAL_DEFENSE_MODE_KEY = "phishlens_defense_mode";
 
 const memoryAssessments = new Map();
 const memoryPageQrs = new Map();
 const memoryBypasses = new Map();
+const memoryDefenseStats = new Map();
 const inFlightScans = new Map();
 const inFlightQrScans = new Map();
 let offscreenCreatePromise = null;
@@ -103,6 +112,84 @@ async function setProtectionEnabled(enabled) {
     // Ignore storage write failures.
   }
   return normalized;
+}
+
+async function getDefenseMode() {
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      const data = await chrome.storage.local.get(LOCAL_DEFENSE_MODE_KEY);
+      if (data?.[LOCAL_DEFENSE_MODE_KEY] === "strict") {
+        return "strict";
+      }
+    }
+  } catch {
+    // Default to balanced mode when storage is unavailable.
+  }
+  return "balanced";
+}
+
+async function setDefenseMode(mode) {
+  const normalized = mode === "strict" ? "strict" : "balanced";
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await chrome.storage.local.set({ [LOCAL_DEFENSE_MODE_KEY]: normalized });
+    }
+  } catch {
+    // Ignore storage write failures.
+  }
+  return normalized;
+}
+
+async function getTabDefenseStats(tabId, currentUrl = "") {
+  if (!Number.isInteger(tabId) || tabId < 0) {
+    return normalizeDefenseStats(null);
+  }
+  let entry = memoryDefenseStats.get(tabId);
+  if (!entry) {
+    entry = await sessionGet(`${SESSION_DEFENSE_PREFIX}${tabId}`);
+    if (entry) {
+      memoryDefenseStats.set(tabId, entry);
+    }
+  }
+  if (currentUrl && entry?.url && entry.url !== currentUrl) {
+    return { ...normalizeDefenseStats(null), url: currentUrl };
+  }
+  return { ...normalizeDefenseStats(entry), url: entry?.url || currentUrl || "" };
+}
+
+async function saveTabDefenseStats(tabId, stats, currentUrl = "") {
+  if (!Number.isInteger(tabId) || tabId < 0) {
+    return normalizeDefenseStats(stats);
+  }
+  const normalized = {
+    ...normalizeDefenseStats(stats),
+    url: currentUrl || stats?.url || "",
+  };
+  memoryDefenseStats.set(tabId, normalized);
+  await sessionSet(`${SESSION_DEFENSE_PREFIX}${tabId}`, normalized);
+  return normalized;
+}
+
+async function recordTabDefenseEvent(tabId, eventType, count = 1, reason = "", currentUrl = "") {
+  if (!Number.isInteger(tabId) || tabId < 0) {
+    return normalizeDefenseStats(null);
+  }
+  const current = await getTabDefenseStats(tabId, currentUrl);
+  const delta = Math.max(1, Math.min(50, Math.floor(Number(count) || 1)));
+  if (eventType === "submit") {
+    current.blocked_submits += delta;
+  } else if (eventType === "paste") {
+    current.blocked_pastes += delta;
+  } else if (eventType === "tamper") {
+    current.blocked_tamper += delta;
+  }
+  current.total_blocked =
+    current.blocked_submits + current.blocked_pastes + current.blocked_tamper;
+  current.last_event_reason = typeof reason === "string" && reason.trim()
+    ? reason.trim().slice(0, 80)
+    : `Blocked ${eventType} interaction`;
+  current.last_event_at = new Date().toISOString();
+  return saveTabDefenseStats(tabId, current, currentUrl || current.url);
 }
 
 async function saveTabBypass(tabId, url) {
@@ -192,6 +279,7 @@ async function clearTabState(tabId) {
   memoryAssessments.delete(tabId);
   memoryPageQrs.delete(tabId);
   memoryBypasses.delete(tabId);
+  memoryDefenseStats.delete(tabId);
   inFlightScans.delete(tabId);
   inFlightQrScans.delete(tabId);
   try {
@@ -200,6 +288,7 @@ async function clearTabState(tabId) {
         `${SESSION_TAB_PREFIX}${tabId}`,
         `${SESSION_PAGE_QRS_PREFIX}${tabId}`,
         `${SESSION_BYPASS_PREFIX}${tabId}`,
+        `${SESSION_DEFENSE_PREFIX}${tabId}`,
       ]);
     }
   } catch {
@@ -349,6 +438,8 @@ export async function analyzeThreat(payload) {
   normalized.forms_extracted = mlRequestPayload.forms_extracted;
   normalized.query_params = mlRequestPayload.query_params;
   normalized.dom_signals = mlRequestPayload.dom_signals;
+  normalized.url_features = mlRequestPayload.url_features;
+  normalized.vector_breakdown = computeThreatVectorBreakdown(normalized);
   return normalized;
 }
 
@@ -596,7 +687,11 @@ async function applyPageQrRecordsToAssessment(tabId, assessment, records) {
     summary: nextSummary,
     detected_qr_count: records.length,
   };
+  updated.vector_breakdown = computeThreatVectorBreakdown(updated);
   const protectionEnabled = await getProtectionEnabled();
+  updated.defense_mode = await getDefenseMode();
+  updated.defense_stats = await getTabDefenseStats(tabId, updated.url);
+  updated.manual_lock = Boolean(updated.defense_stats?.manual_lock);
   await saveTabAssessment(tabId, updated);
   await updateBadge(tabId, updated.verdict, records.length, protectionEnabled);
   if (protectionEnabled) {
@@ -628,6 +723,7 @@ async function enrichAssessmentWithPageQrs(tabId, assessment, qrCandidates) {
 async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } = {}) {
   const targetUrl = typeof pagePayload?.url === "string" ? pagePayload.url : "";
   const protectionEnabled = await getProtectionEnabled();
+  const defenseMode = await getDefenseMode();
 
   if (!isAnalyzableUrl(targetUrl)) {
     await updateBadge(tabId, "safe", 0, protectionEnabled);
@@ -635,6 +731,9 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
       ok: true,
       unsupported: true,
       protection_enabled: protectionEnabled,
+      defense_mode: defenseMode,
+      defense_stats: normalizeDefenseStats(null),
+      vector_breakdown: { url_risk: 0, dom_traps: 0, form_exfil: 0, qr_risk: 0 },
       url: targetUrl,
       domain: extractDomain(targetUrl),
       verdict: "safe",
@@ -655,6 +754,9 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
       ok: true,
       protection_paused: true,
       protection_enabled: false,
+      defense_mode: defenseMode,
+      defense_stats: normalizeDefenseStats(null),
+      vector_breakdown: { url_risk: 0, dom_traps: 0, form_exfil: 0, qr_risk: 0 },
       url: targetUrl,
       domain: extractDomain(targetUrl),
       verdict: "safe",
@@ -665,6 +767,7 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
       forms_extracted: Array.isArray(pagePayload?.forms_extracted) ? pagePayload.forms_extracted : [],
       query_params: pagePayload?.query_params || {},
       dom_signals: pagePayload?.dom_signals || {},
+      url_features: extractUrlFeatures(targetUrl),
       summary: "Active protection is currently paused. Re-enable the toggle to scan pages automatically.",
       ml_status: "idle",
       detected_qr_count: 0,
@@ -687,8 +790,17 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
       !cached.protection_paused &&
       Date.now() - Number(cached.cached_at || 0) < CONFIG.CACHE_TTL_MS
     ) {
-      await updateBadge(tabId, cached.verdict, cached.detected_qr_count || 0, true);
-      return cached;
+      const freshStats = await getTabDefenseStats(tabId, targetUrl);
+      const bypass = await getTabBypass(tabId);
+      const hydrated = {
+        ...cached,
+        defense_mode: defenseMode,
+        defense_stats: freshStats,
+        manual_lock: Boolean(freshStats.manual_lock),
+        bypassed: Boolean(bypass && bypass.url === targetUrl),
+      };
+      await updateBadge(tabId, hydrated.verdict, hydrated.detected_qr_count || 0, true);
+      return hydrated;
     }
   }
 
@@ -708,6 +820,13 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
       features: pagePayload?.features,
     });
     assessment.protection_enabled = true;
+    assessment.defense_mode = defenseMode;
+
+    const defenseStats = Number.isInteger(tabId)
+      ? await getTabDefenseStats(tabId, targetUrl)
+      : normalizeDefenseStats(null);
+    assessment.defense_stats = defenseStats;
+    assessment.manual_lock = Boolean(defenseStats.manual_lock);
 
     const bypass = Number.isInteger(tabId) ? await getTabBypass(tabId) : null;
     if (bypass && bypass.url === targetUrl) {
@@ -978,6 +1097,134 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
       return true;
     }
 
+    if (message.type === "PHISHLENS_SET_DEFENSE_MODE") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const defenseMode = await setDefenseMode(message.mode);
+        const targetTab = await resolveTargetTab(message.tabId);
+        if (targetTab && Number.isInteger(targetTab.id) && isAnalyzableUrl(targetTab.url)) {
+          const freshDom = await sendTabMessageSafe(targetTab.id, {
+            type: "PHISHLENS_COLLECT_FEATURES",
+          });
+          const assessment = await analyzePagePayload(
+            targetTab.id,
+            freshDom?.payload || { url: targetTab.url, title: targetTab.title || "", features: {} },
+            { forceRefresh: true }
+          );
+          sendResponse({
+            ok: true,
+            defenseMode,
+            defenseStats: assessment?.defense_stats || normalizeDefenseStats(null),
+            assessment,
+          });
+          return;
+        }
+        sendResponse({ ok: true, defenseMode, defenseStats: normalizeDefenseStats(null), assessment: null });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to update defense mode",
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_SET_MANUAL_LOCK") {
+      (async () => {
+        const targetTab = isExtensionPage
+          ? await resolveTargetTab(message.tabId)
+          : sender?.tab || null;
+        if (!isExtensionPage && !Number.isInteger(sender?.tab?.id)) {
+          sendResponse({ ok: false, error: "Unauthorized sender context." });
+          return;
+        }
+        if (!targetTab || !Number.isInteger(targetTab.id)) {
+          sendResponse({ ok: false, error: "No active web tab available to lock." });
+          return;
+        }
+        const cached = await getTabAssessment(targetTab.id);
+        const effectiveUrl = targetTab.url || cached?.url || "";
+        if (!effectiveUrl || !isAnalyzableUrl(effectiveUrl)) {
+          sendResponse({ ok: false, error: "Manual form locking applies only to web pages." });
+          return;
+        }
+        const stats = await getTabDefenseStats(targetTab.id, effectiveUrl);
+        stats.manual_lock = Boolean(message.locked);
+        stats.last_event_reason = stats.manual_lock
+          ? "Manual analyst form shield engaged"
+          : "Manual form lock released";
+        stats.last_event_at = new Date().toISOString();
+        const savedStats = await saveTabDefenseStats(targetTab.id, stats, effectiveUrl);
+
+        let assessment = cached;
+        if (!assessment || assessment.url !== effectiveUrl) {
+          const freshDom = await sendTabMessageSafe(targetTab.id, {
+            type: "PHISHLENS_COLLECT_FEATURES",
+          });
+          assessment = await analyzePagePayload(
+            targetTab.id,
+            freshDom?.payload || { url: effectiveUrl, title: targetTab.title || "", features: {} },
+            { forceRefresh: false }
+          );
+        }
+
+        const updatedAssessment = {
+          ...assessment,
+          defense_mode: await getDefenseMode(),
+          defense_stats: savedStats,
+          manual_lock: savedStats.manual_lock,
+        };
+        await saveTabAssessment(targetTab.id, updatedAssessment);
+        await sendTabMessageSafe(targetTab.id, {
+          type: "PHISHLENS_APPLY_ASSESSMENT",
+          assessment: updatedAssessment,
+        });
+        sendResponse({
+          ok: true,
+          defenseStats: savedStats,
+          assessment: updatedAssessment,
+        });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to toggle manual form lock",
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_RECORD_DEFENSE_EVENT") {
+      const tabId = sender?.tab?.id;
+      const tabUrl = sender?.tab?.url || "";
+      if (!Number.isInteger(tabId) || tabId < 0) {
+        sendResponse({ ok: false, error: "Missing sender tab context." });
+        return false;
+      }
+      const eventType = String(message.eventType || "").toLowerCase();
+      if (!["submit", "paste", "tamper"].includes(eventType)) {
+        sendResponse({ ok: false, error: "Invalid defense event type." });
+        return false;
+      }
+      recordTabDefenseEvent(tabId, eventType, message.count ?? 1, message.reason || "", tabUrl)
+        .then(async (defenseStats) => {
+          const cached = await getTabAssessment(tabId);
+          if (cached && (!tabUrl || cached.url === tabUrl)) {
+            await saveTabAssessment(tabId, { ...cached, defense_stats: defenseStats });
+          }
+          sendResponse({ ok: true, defenseStats });
+        })
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : "Failed to record defense event",
+          })
+        );
+      return true;
+    }
+
     if (message.type === "PHISHLENS_GET_POPUP_STATE") {
       if (!isExtensionPage) {
         sendResponse({ ok: false, error: "Unauthorized sender context." });
@@ -985,6 +1232,7 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
       }
       (async () => {
         const protectionEnabled = await getProtectionEnabled();
+        const defenseMode = await getDefenseMode();
         const targetTab = await resolveTargetTab(message.tabId);
         const lastQr = await sessionGet(SESSION_QR_KEY);
 
@@ -993,6 +1241,8 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
             ok: true,
             unsupported: true,
             protectionEnabled,
+            defenseMode,
+            defenseStats: normalizeDefenseStats(null),
             assessment: null,
             pageQrs: [],
             lastQr,
@@ -1008,6 +1258,8 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
             ok: true,
             unsupported: true,
             protectionEnabled,
+            defenseMode,
+            defenseStats: normalizeDefenseStats(null),
             assessment: {
               url: effectiveUrl,
               domain: extractDomain(effectiveUrl),
@@ -1017,6 +1269,8 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
               flags: [],
               reasons: [],
               forms_extracted: [],
+              vector_breakdown: { url_risk: 0, dom_traps: 0, form_exfil: 0, qr_risk: 0 },
+              url_features: {},
               summary: "Internal browser pages are excluded from scanning.",
               ml_status: "idle",
             },
@@ -1049,6 +1303,17 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
         }
 
         const bypass = await getTabBypass(targetTab.id);
+        const defenseStats = await getTabDefenseStats(targetTab.id, effectiveUrl);
+        if (assessment) {
+          assessment = {
+            ...assessment,
+            defense_mode: defenseMode,
+            defense_stats: defenseStats,
+            manual_lock: Boolean(defenseStats.manual_lock),
+            vector_breakdown:
+              assessment.vector_breakdown || computeThreatVectorBreakdown(assessment),
+          };
+        }
         const cachedQrs = await getTabPageQrs(targetTab.id);
         const pageQrs =
           cachedQrs && cachedQrs.url === (assessment?.url || effectiveUrl)
@@ -1059,6 +1324,8 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
           ok: true,
           unsupported: false,
           protectionEnabled,
+          defenseMode,
+          defenseStats,
           bypassed: Boolean(bypass && bypass.url === effectiveUrl),
           tabId: targetTab.id,
           assessment,
@@ -1195,12 +1462,40 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
     }
 
     if (message.type === "PHISHLENS_CLEAR_TAB_BYPASS") {
-      const tabId = sender?.tab?.id;
-      if (Number.isInteger(tabId) && tabId >= 0) {
-        void clearTabBypass(tabId);
-      }
-      sendResponse({ ok: true });
-      return false;
+      (async () => {
+        const targetTab = isExtensionPage
+          ? await resolveTargetTab(message.tabId)
+          : sender?.tab || null;
+        if (!isExtensionPage && !Number.isInteger(sender?.tab?.id)) {
+          sendResponse({ ok: false, error: "Unauthorized sender context." });
+          return;
+        }
+        const tabId = targetTab?.id;
+        if (Number.isInteger(tabId) && tabId >= 0) {
+          await clearTabBypass(tabId);
+          const cached = await getTabAssessment(tabId);
+          if (cached) {
+            const restored = {
+              ...cached,
+              bypassed: false,
+              defense_mode: await getDefenseMode(),
+              defense_stats: await getTabDefenseStats(tabId, cached.url),
+            };
+            await saveTabAssessment(tabId, restored);
+            await sendTabMessageSafe(tabId, {
+              type: "PHISHLENS_APPLY_ASSESSMENT",
+              assessment: restored,
+            });
+          }
+        }
+        sendResponse({ ok: true });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to restore shield",
+        })
+      );
+      return true;
     }
 
     if (message.type === "PHISHLENS_SUBMIT_FEEDBACK") {
@@ -1233,4 +1528,4 @@ function tabIdOrZero(tabId) {
   return Number.isInteger(tabId) && tabId >= 0 ? tabId : 0;
 }
 
-// What we have coded so far: Implemented MV3 background.js broker with analyzeThreat(payload), protection toggle, captureVisibleTab QR decoding, session bypass persistence, and backend feedback dispatch.
+// What we have coded so far: Implemented MV3 background.js broker with analyzeThreat(payload), protection & strict-defense modes, manual lock, live blocked-interaction counters, captureVisibleTab QR decoding, and session bypass persistence.
