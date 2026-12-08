@@ -1,21 +1,20 @@
-"""Validation tests for Prompt 1 backend scaffold, configuration, and endpoints."""
+"""Validation tests for backend scaffold, config, database readiness, and stubs."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.config import Settings, get_settings
-from app.database.crud import create_scan_record_placeholder
+from app.config import BACKEND_DIR, Settings, get_settings
 from app.services.llm_analyzer import analyze_with_llm_placeholder
 from app.services.ml_inference import predict_phishing_placeholder
 from app.services.policy_guard import evaluate_policy_placeholder
 from app.services.qr_parser import parse_qr_upi_placeholder
-from app.services.sanitizer import sanitize_context_placeholder
-from app.services.threat_intel import check_threat_intel_placeholder
+from app.services.sanitizer import InputSanitizationService
 from app.utils.domain import normalize_hostname
 from app.utils.feature_extraction import extract_backend_features
 
@@ -32,6 +31,7 @@ def test_settings_defaults_missing_keys_and_secret_masking() -> None:
     assert settings.GOOGLE_SAFE_BROWSING_API_KEY is None
     assert settings.URLHAUS_API_KEY is None
     assert settings.ML_THRESHOLD == pytest.approx(0.35)
+    assert settings.resolved_database_url.endswith(str((BACKEND_DIR / "phishlens.db").resolve()))
 
     secret_settings = Settings(
         _env_file=None,  # type: ignore[call-arg]
@@ -68,7 +68,7 @@ def test_get_settings_is_cached_with_lru_cache() -> None:
 
 
 def test_root_health_ready_docs_and_dashboard_endpoints(client: TestClient) -> None:
-    """Verify core Prompt 1 endpoints, latency header, Swagger docs, and static dashboard."""
+    """Verify core endpoints, live DB readiness, Swagger docs, and static dashboard."""
     root_res = client.get("/")
     assert root_res.status_code == 200
     assert root_res.json()["docs_url"] == "/docs"
@@ -84,8 +84,9 @@ def test_root_health_ready_docs_and_dashboard_endpoints(client: TestClient) -> N
     ready_data = ready_res.json()
     assert ready_data["status"] == "scaffold_ready"
     assert ready_data["http_ready"] is True
-    assert ready_data["database_initialized"] is False
+    assert ready_data["database_initialized"] is True
     assert ready_data["ml_model_loaded"] is False
+    assert ready_data["subsystems"]["database"] == "ready"
     assert ready_data["subsystems"]["ml_inference"] == "placeholder"
     assert ready_data["subsystems"]["policy_guard"] == "placeholder"
 
@@ -100,7 +101,7 @@ def test_root_health_ready_docs_and_dashboard_endpoints(client: TestClient) -> N
 
 
 def test_placeholder_api_routes_fail_closed_with_501(client: TestClient) -> None:
-    """Unimplemented Prompt 2+ API routes must return 501 rather than fake SAFE results."""
+    """Unimplemented future API routes must return 501 rather than fake SAFE results."""
     analyze_res = client.post("/api/v1/analyze", json={"url": "https://example.test"})
     assert analyze_res.status_code == 501
     assert analyze_res.json()["ok"] is False
@@ -117,12 +118,12 @@ def test_placeholder_api_routes_fail_closed_with_501(client: TestClient) -> None
 
 async def test_placeholder_services_and_utils_raise_not_implemented() -> None:
     """Deferred service and utility placeholders must fail explicitly when invoked."""
-    with pytest.raises(NotImplementedError):
-        await sanitize_context_placeholder("<p>test</p>")
+    sanitizer = InputSanitizationService()
+    sanitized = sanitizer.sanitize("<p>test</p>")
+    assert sanitized.is_valid is True
+    assert sanitized.extracted_text == "test"
     with pytest.raises(NotImplementedError):
         await predict_phishing_placeholder("https://example.test")
-    with pytest.raises(NotImplementedError):
-        await check_threat_intel_placeholder("https://example.test")
     with pytest.raises(NotImplementedError):
         await analyze_with_llm_placeholder({"url": "https://example.test"})
     with pytest.raises(NotImplementedError):
@@ -130,28 +131,34 @@ async def test_placeholder_services_and_utils_raise_not_implemented() -> None:
     with pytest.raises(NotImplementedError):
         await parse_qr_upi_placeholder("upi://pay?pa=test@sbi")
     with pytest.raises(NotImplementedError):
-        await create_scan_record_placeholder()
-    with pytest.raises(NotImplementedError):
-        normalize_hostname("example.test")
-    with pytest.raises(NotImplementedError):
         extract_backend_features("https://example.test")
+    assert normalize_hostname("https://WWW.Example.TEST:8443/login") == "www.example.test"
 
 
-def test_lifespan_invokes_placeholder_hooks_with_unittest_mock() -> None:
-    """Verify lifespan startup/shutdown invoke ML and DB placeholder lifecycle hooks."""
+def test_lifespan_invokes_db_and_ml_hooks_and_fails_closed(tmp_path: Path) -> None:
+    """Verify lifespan startup/shutdown hooks and 503 readiness when DB health fails."""
     from app.main import create_app
 
+    db_file = tmp_path / "lifespan_mock.db"
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        ENVIRONMENT="test",
+        DATABASE_URL=f"sqlite+aiosqlite:///{db_file}",
+    )
+
     with (
-        patch("app.main.init_database_placeholder", return_value=False) as db_init_mock,
+        patch("app.main.init_database", return_value=True) as db_init_mock,
         patch("app.main.load_model_placeholder", return_value=False) as ml_load_mock,
         patch("app.main.unload_model_placeholder", return_value=None) as ml_unload_mock,
-        patch("app.main.close_database_placeholder", return_value=None) as db_close_mock,
+        patch("app.main.close_database", return_value=None) as db_close_mock,
+        patch("app.api.health.verify_database_health", return_value=False),
     ):
-        app = create_app()
+        app = create_app(settings_override=settings)
         with TestClient(app) as local_client:
             res = local_client.get("/ready")
-            assert res.status_code == 200
-            assert res.json()["http_ready"] is True
+            assert res.status_code == 503
+            assert res.json()["status"] == "not_ready"
+            assert res.json()["subsystems"]["database"] == "unavailable"
 
         db_init_mock.assert_awaited_once()
         ml_load_mock.assert_awaited_once()
@@ -159,4 +166,4 @@ def test_lifespan_invokes_placeholder_hooks_with_unittest_mock() -> None:
         db_close_mock.assert_awaited_once()
 
 
-# What we have coded so far: Implemented Prompt 1 scaffold tests in tests/test_scaffold.py.
+# What we have coded so far: Updated scaffold tests for isolated DB readiness in test_scaffold.py.

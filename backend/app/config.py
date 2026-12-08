@@ -8,9 +8,10 @@ from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
 
-_BACKEND_DIR = Path(__file__).resolve().parents[1]
-_DEFAULT_ENV_FILE = _BACKEND_DIR / ".env"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+_DEFAULT_ENV_FILE = BACKEND_DIR / ".env"
 
 
 class Settings(BaseSettings):
@@ -24,19 +25,47 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "PhishLens AI Backend"
-    APP_VERSION: str = "0.1.0-scaffold"
+    APP_VERSION: str = "0.2.0-db"
     ENVIRONMENT: Literal["development", "test", "production"] = "development"
 
-    # External service credentials (optional during Prompt 1 scaffold; never hardcoded).
+    # External service credentials (never hardcoded).
     NVIDIA_NIM_API_KEY: SecretStr | None = None
     NVIDIA_NIM_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
-    NVIDIA_NIM_MODEL: str = "meta/llama-3.1-8b-instruct"
+    NVIDIA_NIM_MODEL: str = "nvidia/nemotron-3.5-bolt-e4b"
+    NVIDIA_NIM_ENABLED: bool = False
+    OPENROUTER_API_KEY: SecretStr | None = None
+    OPENROUTER_ENABLED: bool = False
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
+    OPENROUTER_MODEL: str = "meta-llama/llama-3.1-8b-instruct"
+    LLM_TIMEOUT_SECONDS: float = Field(default=8.0, ge=1.0, le=30.0)
+    LLM_MAX_OUTPUT_TOKENS: int = Field(default=512, ge=64, le=1024)
+    LLM_MAX_INPUT_CHARS: int = Field(default=8000, ge=256, le=20_000)
+    LLM_MAX_RESPONSE_BYTES: int = Field(default=32_768, ge=1024, le=65_536)
     GOOGLE_SAFE_BROWSING_API_KEY: SecretStr | None = None
+    GOOGLE_SAFE_BROWSING_V5_URL: str = "https://safebrowsing.googleapis.com/v5/hashes:search"
+    # Disabled by default until hashes:search integration and live verification complete.
+    SAFE_BROWSING_ENABLED: bool = False
     URLHAUS_API_KEY: SecretStr | None = None
+    URLHAUS_API_URL: str = "https://urlhaus-api.abuse.ch/v1/url/"
+    URLHAUS_ENABLED: bool = True
+    THREAT_INTEL_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0, le=30.0)
+    THREAT_CACHE_TTL_SECONDS: int = Field(default=1800, ge=0, le=86400)
+    THREAT_CACHE_NEGATIVE_TTL_SECONDS: int = Field(default=300, ge=0, le=86400)
+
+    # Input sanitization and security limits.
+    SANITIZER_MAX_INPUT_BYTES: int = Field(default=524_288, ge=1024, le=5_242_880)
+    SANITIZER_MAX_TEXT_CHARS: int = Field(default=100_000, ge=256, le=1_000_000)
+    SANITIZER_MAX_HTML_NESTING_DEPTH: int = Field(default=64, ge=8, le=512)
+    SANITIZER_MAX_FINDINGS: int = Field(default=100, ge=10, le=1000)
+    SANITIZER_MAX_EVIDENCE_EXCERPT_CHARS: int = Field(default=160, ge=32, le=500)
+    SANITIZER_REDACT_SENSITIVE_DATA: bool = True
+    SANITIZER_PRESERVE_RAW_EVIDENCE_REFERENCES: bool = True
 
     # Detection, storage, and model path configuration.
     ML_THRESHOLD: float = Field(default=0.35, ge=0.0, le=1.0)
-    DATABASE_URL: str = "sqlite+aiosqlite:///phishlens.db"
+    DATABASE_URL: str = "sqlite+aiosqlite:///./phishlens.db"
+    DATABASE_ECHO: bool = False
+    DATABASE_AUTO_CREATE: bool = True
     MODEL_PATH: str = "./models/model.pkl"
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
@@ -52,6 +81,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "NVIDIA_NIM_API_KEY",
+        "OPENROUTER_API_KEY",
         "GOOGLE_SAFE_BROWSING_API_KEY",
         "URLHAUS_API_KEY",
         mode="before",
@@ -63,6 +93,16 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _validate_database_url(cls, value: object) -> str:
+        """Ensure DATABASE_URL is a non-empty parseable SQLAlchemy URL."""
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("DATABASE_URL must be a non-empty database URL string.")
+        cleaned = value.strip()
+        make_url(cleaned)
+        return cleaned
+
     @field_validator("LOG_LEVEL", mode="before")
     @classmethod
     def _normalize_log_level(cls, value: object) -> object:
@@ -70,6 +110,35 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip().upper()
         return value
+
+    @property
+    def resolved_database_url(self) -> str:
+        """Resolve relative SQLite paths consistently against BACKEND_DIR."""
+        parsed: URL = make_url(self.DATABASE_URL)
+        if parsed.get_backend_name() != "sqlite":
+            return self.DATABASE_URL
+
+        database_name = parsed.database
+        if not database_name or database_name == ":memory:" or database_name.startswith("file:"):
+            return self.DATABASE_URL
+
+        db_path = Path(database_name)
+        if not db_path.is_absolute():
+            resolved_path = (BACKEND_DIR / db_path).resolve()
+            updated = parsed.set(database=str(resolved_path))
+            return updated.render_as_string(hide_password=False)
+        return self.DATABASE_URL
+
+    @property
+    def sanitized_database_target(self) -> str:
+        """Return a credential-free database identifier safe for logs and diagnostics."""
+        parsed: URL = make_url(self.resolved_database_url)
+        return parsed.render_as_string(hide_password=True)
+
+    @property
+    def should_auto_create_tables(self) -> bool:
+        """Allow automatic SQLAlchemy metadata creation only when enabled outside production."""
+        return self.DATABASE_AUTO_CREATE and self.ENVIRONMENT != "production"
 
     @property
     def trusted_domains(self) -> frozenset[str]:
@@ -96,4 +165,4 @@ def get_settings() -> Settings:
     return Settings()
 
 
-# What we have coded so far: Implemented Pydantic Settings and frozen trusted sets in app/config.py.
+# What we have coded so far: Added bounded LLM configuration defaults while providers stay disabled.

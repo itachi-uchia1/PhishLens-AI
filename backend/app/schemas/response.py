@@ -1,4 +1,4 @@
-"""Response Pydantic schemas for Prompt 1 health, readiness, and placeholder endpoints."""
+"""Response Pydantic schemas for health, readiness, and placeholder endpoints."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class ReadinessSubsystems(BaseModel):
     """Explicit readiness status per backend subsystem."""
 
     api: Literal["ready"]
-    database: Literal["placeholder"]
+    database: Literal["ready", "unavailable"]
     ml_inference: Literal["placeholder"]
     threat_intel: Literal["placeholder"]
     llm_analyzer: Literal["placeholder"]
@@ -42,9 +42,9 @@ class ReadinessSubsystems(BaseModel):
 
 
 class ReadinessResponse(BaseModel):
-    """Readiness probe response reflecting honest scaffold subsystem states."""
+    """Readiness probe response reflecting live DB health and deferred subsystems."""
 
-    status: Literal["scaffold_ready"]
+    status: Literal["scaffold_ready", "not_ready"]
     http_ready: bool
     database_initialized: bool
     ml_model_loaded: bool
@@ -53,11 +53,11 @@ class ReadinessResponse(BaseModel):
 
 
 class PlaceholderServiceResponse(BaseModel):
-    """Fail-closed response returned by unimplemented Prompt 2+ API stubs."""
+    """Fail-closed response returned by unimplemented API stubs."""
 
     ok: bool = False
     status: Literal["not_implemented"] = "not_implemented"
     detail: str
 
 
-# What we have coded so far: Implemented Prompt 1 response schemas in app/schemas/response.py.
+# What we have coded so far: Updated readiness schemas for live DB status in schemas/response.py.

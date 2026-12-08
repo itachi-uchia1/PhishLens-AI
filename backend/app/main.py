@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import analyze_router, feedback_router, health_router, stats_router
 from app.config import Settings, get_settings
-from app.database.session import close_database_placeholder, init_database_placeholder
+from app.database.session import close_database, init_database
 from app.schemas.response import RootResponse
 from app.services.ml_inference import load_model_placeholder, unload_model_placeholder
 from app.utils.logging import configure_logging, get_logger
@@ -25,11 +25,15 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage startup and shutdown lifecycle hooks for database and ML placeholders."""
-    settings = get_settings()
+    settings: Settings = getattr(app.state, "settings", None) or get_settings()
     configure_logging(settings.LOG_LEVEL)
     logger = get_logger("lifespan")
 
-    database_initialized = await init_database_placeholder()
+    app.state.http_ready = False
+    app.state.database_initialized = False
+    app.state.ml_model_loaded = False
+
+    database_initialized = await init_database(settings)
     ml_model_loaded = await load_model_placeholder(settings.MODEL_PATH)
 
     app.state.http_ready = True
@@ -37,10 +41,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.ml_model_loaded = ml_model_loaded
 
     logger.info(
-        "Started %s v%s (env=%s, db_ready=%s, ml_loaded=%s)",
+        "Started %s v%s (env=%s, db_target=%s, db_ready=%s, ml_loaded=%s)",
         settings.APP_NAME,
         settings.APP_VERSION,
         settings.ENVIRONMENT,
+        settings.sanitized_database_target,
         database_initialized,
         ml_model_loaded,
     )
@@ -48,8 +53,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await unload_model_placeholder()
-        await close_database_placeholder()
+        await close_database()
         app.state.http_ready = False
+        app.state.database_initialized = False
         logger.info("Shutdown complete for %s", settings.APP_NAME)
 
 
@@ -62,9 +68,12 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     application = FastAPI(
         title=settings.APP_NAME,
         version=settings.APP_VERSION,
-        description="PhishLens AI v2 backend API foundation (Prompt 1 scaffold).",
+        description="PhishLens AI v2 backend API foundation with async SQLite persistence.",
         lifespan=lifespan,
     )
+    application.state.settings = settings
+    if settings_override is not None:
+        application.dependency_overrides[get_settings] = lambda: settings
 
     application.add_middleware(
         CORSMiddleware,
@@ -115,7 +124,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         return RootResponse(
             service=settings.APP_NAME,
             version=settings.APP_VERSION,
-            status="scaffold",
+            status="database_ready",
             docs_url="/docs",
             health_url="/health",
             ready_url="/ready",
@@ -135,4 +144,4 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
 app = create_app()
 
-# What we have coded so far: Implemented FastAPI app factory, lifespan, and mounts in app/main.py.
+# What we have coded so far: Wired async database init and shutdown into app/main.py lifespan.

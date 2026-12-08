@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,10 +13,13 @@ from app.main import create_app
 
 
 @pytest.fixture
-def test_settings() -> Settings:
-    """Create isolated test settings with no external API keys required."""
+def test_settings(tmp_path: Path) -> Settings:
+    """Create isolated test settings using a temporary SQLite database."""
+    db_file = tmp_path / "test_phishlens.db"
     return Settings(
+        _env_file=None,  # type: ignore[call-arg]
         ENVIRONMENT="test",
+        DATABASE_URL=f"sqlite+aiosqlite:///{db_file}",
         NVIDIA_NIM_API_KEY=None,
         GOOGLE_SAFE_BROWSING_API_KEY=None,
         URLHAUS_API_KEY=None,
@@ -34,4 +38,4 @@ def client(test_settings: Settings) -> Iterator[TestClient]:
     get_settings.cache_clear()
 
 
-# What we have coded so far: Created isolated pytest fixtures in tests/conftest.py.
+# What we have coded so far: Configured isolated tmp_path SQLite fixtures in tests/conftest.py.

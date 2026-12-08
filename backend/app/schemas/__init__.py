@@ -1,6 +1,30 @@
 """Pydantic schema package for PhishLens AI backend."""
 
 from app.schemas.dashboard import DashboardPlaceholderInfo
+from app.schemas.llm import (
+    EXPECTED_TRUST_BOUNDARY,
+    LLMAnalysisRequest,
+    LLMAnalysisResult,
+    LLMAnalysisStatus,
+    LLMErrorCategory,
+    LLMProviderName,
+    LLMRiskAssessmentLevel,
+    LLMRiskObservation,
+    LLMStructuredOutputPayload,
+    LLMThreatIntelContext,
+    LLMTrustBoundaryContext,
+    SanitizedUntrustedPayload,
+)
+from app.schemas.policy import (
+    MLPredictionResult,
+    MLPredictionStatus,
+    PolicyAnalysisStatus,
+    PolicyDecision,
+    PolicyDecisionResult,
+    PolicyEvaluationInput,
+    PolicyReason,
+    PolicyReasonCode,
+)
 from app.schemas.request import AnalyzePlaceholderRequest, FeedbackPlaceholderRequest
 from app.schemas.response import (
     HealthResponse,
@@ -8,15 +32,73 @@ from app.schemas.response import (
     ReadinessResponse,
     RootResponse,
 )
+from app.schemas.sanitization import (
+    FindingSeverity,
+    HiddenContentType,
+    PromptInjectionCategory,
+    PromptInjectionIndicator,
+    RawEvidenceSummary,
+    RedactionMetadata,
+    SanitizationRequest,
+    SanitizationResult,
+    SanitizationStatus,
+    SanitizerInputType,
+    SecurityFinding,
+    SensitiveDataCategory,
+    SensitiveDataFinding,
+)
+from app.schemas.threat_intel import (
+    ThreatErrorCategory,
+    ThreatIntelResult,
+    ThreatLookupStatus,
+    ThreatProviderName,
+)
 
 __all__ = [
     "AnalyzePlaceholderRequest",
     "DashboardPlaceholderInfo",
+    "EXPECTED_TRUST_BOUNDARY",
     "FeedbackPlaceholderRequest",
+    "FindingSeverity",
     "HealthResponse",
+    "HiddenContentType",
+    "LLMAnalysisRequest",
+    "LLMAnalysisResult",
+    "LLMAnalysisStatus",
+    "LLMErrorCategory",
+    "LLMProviderName",
+    "LLMRiskAssessmentLevel",
+    "LLMRiskObservation",
+    "LLMStructuredOutputPayload",
+    "LLMThreatIntelContext",
+    "LLMTrustBoundaryContext",
+    "MLPredictionResult",
+    "MLPredictionStatus",
     "PlaceholderServiceResponse",
+    "PolicyAnalysisStatus",
+    "PolicyDecision",
+    "PolicyDecisionResult",
+    "PolicyEvaluationInput",
+    "PolicyReason",
+    "PolicyReasonCode",
+    "SanitizedUntrustedPayload",
+    "PromptInjectionCategory",
+    "PromptInjectionIndicator",
+    "RawEvidenceSummary",
     "ReadinessResponse",
+    "RedactionMetadata",
     "RootResponse",
+    "SanitizationRequest",
+    "SanitizationResult",
+    "SanitizationStatus",
+    "SanitizerInputType",
+    "SecurityFinding",
+    "SensitiveDataCategory",
+    "SensitiveDataFinding",
+    "ThreatErrorCategory",
+    "ThreatIntelResult",
+    "ThreatLookupStatus",
+    "ThreatProviderName",
 ]
 
-# What we have coded so far: Exported Prompt 1 schemas from app/schemas/__init__.py.
+# What we have coded so far: Exported provider-independent LLM contracts in schemas/__init__.py.
