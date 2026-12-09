@@ -46,6 +46,7 @@ from .feature_extraction import (
     extract_feature_vector,
     extract_registered_domain,
 )
+from .ml_interface import canonicalize_feature_names_bytes
 
 _ML_ENGINE_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_DATA_PATH = _ML_ENGINE_ROOT / "data" / "dataset.csv"
@@ -536,8 +537,12 @@ def export_model_bundle(
     sha256_digest = hashlib.sha256(model_path.read_bytes()).hexdigest()
 
     feature_names_path = models_dir / "feature_names.json"
-    feature_names_path.write_text(json.dumps(FEATURE_NAMES, indent=2) + "\n", encoding="utf-8")
-    feature_names_sha256 = hashlib.sha256(feature_names_path.read_bytes()).hexdigest()
+    feature_names_path.write_text(
+        json.dumps(FEATURE_NAMES, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    _, feature_names_sha256 = canonicalize_feature_names_bytes(feature_names_path.read_bytes())
 
     classes_list = [int(c) for c in getattr(model, "classes_", [0, 1])]
     metadata: dict[str, Any] = {

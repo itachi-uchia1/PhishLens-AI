@@ -13,6 +13,7 @@ import pandas as pd
 
 from scripts.dataset_builder import DATASET_COLUMNS, build_dataset
 from scripts.feature_extraction import FEATURE_NAMES, extract_feature_vector
+from scripts.ml_interface import compute_canonical_feature_names_sha256
 from scripts.train_model import train_and_export
 
 
@@ -117,6 +118,10 @@ def test_end_to_end_training_bundle_and_inference_contract(tmp_path: Path) -> No
     assert expected_keys.issubset(metadata.keys())
     actual_sha256 = hashlib.sha256(model_path.read_bytes()).hexdigest()
     assert metadata["sha256"] == actual_sha256
+    assert b"\r" not in feature_names_path.read_bytes()
+    assert metadata["feature_names_sha256"] == compute_canonical_feature_names_sha256(
+        feature_names_path
+    )
     assert result["metadata"]["version"] == "v1"
 
     versions_df = pd.read_csv(versions_csv_path)

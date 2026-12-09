@@ -3,7 +3,7 @@
 **Contract Status:** `ACCEPTED / VERIFIED`  
 **Canonical Feature Source:** [ml_engine/models/feature_names.json](../models/feature_names.json) & [ml_engine/scripts/feature_extraction.py](../scripts/feature_extraction.py)  
 **Feature Count:** `18` (`float64` / Python `float`)  
-**`feature_names.json` SHA-256:** `80bf962e5141779c879b73ce01af1fd4c10fcf64d94070334c9cee265f31875f`  
+**`feature_names.json` Canonical SHA-256 (LF-normalized UTF-8):** `4b77765e3348b2fef47aac816a1fd567605fc1a34bf42480e132ddc1587e7ff7`  
 **Active Model Version:** `v3` (trained on `Python 3.11.15`, `scikit-learn==1.5.0`, `joblib==1.4.2`)
 
 ---

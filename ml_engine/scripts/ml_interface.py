@@ -25,6 +25,58 @@ from .feature_extraction import FEATURE_NAMES, extract_features
 _DEFAULT_MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 
 
+def canonicalize_feature_names_bytes(raw_bytes: bytes) -> tuple[str, str]:
+    """Decode strict UTF-8, normalize CRLF/CR line endings to LF, and compute SHA-256."""
+    decoded = raw_bytes.decode("utf-8", errors="strict")
+    normalized_text = decoded.replace("\r\n", "\n").replace("\r", "\n")
+    digest = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
+    return normalized_text, digest
+
+
+def compute_canonical_feature_names_sha256(feature_names_path: Path) -> str:
+    """Return the canonical LF-normalized UTF-8 SHA-256 digest for feature_names.json."""
+    _, digest = canonicalize_feature_names_bytes(feature_names_path.read_bytes())
+    return digest
+
+
+def _validate_feature_names_payload(
+    loaded_features: object,
+) -> tuple[list[str] | None, str | None]:
+    """Validate structure, uniqueness, membership, and ordering of feature names."""
+    if not isinstance(loaded_features, list) or not all(
+        isinstance(name, str) and bool(name.strip()) for name in loaded_features
+    ):
+        return (
+            None,
+            "Invalid feature_names.json structure; expected a JSON list of feature names.",
+        )
+
+    validated = [str(name) for name in loaded_features]
+    if len(set(validated)) != len(validated):
+        return None, "feature_names.json contains duplicate feature names."
+
+    expected_set = set(FEATURE_NAMES)
+    loaded_set = set(validated)
+    missing = [name for name in FEATURE_NAMES if name not in loaded_set]
+    extra = [name for name in validated if name not in expected_set]
+    if missing and extra:
+        msg = (
+            "feature_names.json contains modified or mismatched feature names "
+            f"(missing={missing}, extra={extra})."
+        )
+        return None, msg
+    if missing:
+        return None, f"feature_names.json is missing required features: {missing}."
+    if extra:
+        return None, f"feature_names.json contains unexpected extra features: {extra}."
+    if validated != FEATURE_NAMES:
+        return (
+            None,
+            "feature_names.json feature ordering does not match the 18-feature contract.",
+        )
+    return validated, None
+
+
 class MLInterface:
     """Thread-safe, fail-closed inference adapter around the Stage 1 model bundle."""
 
@@ -105,24 +157,42 @@ class MLInterface:
 
         try:
             features_bytes = features_path.read_bytes()
-            self.feature_names_sha256 = hashlib.sha256(features_bytes).hexdigest()
-            loaded_features = json.loads(features_bytes.decode("utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        except OSError:
+            self.load_error = "Unable to read feature_names.json bytes."
+            return
+
+        try:
+            normalized_features_text, canonical_features_sha256 = (
+                canonicalize_feature_names_bytes(features_bytes)
+            )
+        except UnicodeDecodeError:
+            self.feature_names_sha256 = None
+            self.load_error = "Invalid UTF-8 encoding in feature_names.json."
+            return
+
+        self.feature_names_sha256 = canonical_features_sha256
+
+        try:
+            loaded_features = json.loads(normalized_features_text)
+        except json.JSONDecodeError:
             self.load_error = "Failed to parse feature_names.json."
             return
-        if not isinstance(loaded_features, list) or loaded_features != FEATURE_NAMES:
-            self.load_error = "feature_names.json does not match expected 18-feature contract."
+
+        validated_features, feature_schema_error = _validate_feature_names_payload(loaded_features)
+        if feature_schema_error is not None or validated_features is None:
+            self.load_error = feature_schema_error or "Invalid feature_names.json payload."
             return
-        expected_features_sha = meta_raw.get("feature_names_sha256")
-        if (
-            self.verify_sha256
-            and isinstance(expected_features_sha, str)
-            and expected_features_sha
-            and self.feature_names_sha256 != expected_features_sha
-        ):
-            self.load_error = "feature_names.json SHA-256 mismatch against metadata.json."
-            return
-        self.expected_features = [str(name) for name in loaded_features]
+
+        if self.verify_sha256:
+            expected_features_sha = meta_raw.get("feature_names_sha256")
+            if not isinstance(expected_features_sha, str) or not expected_features_sha.strip():
+                self.load_error = "Missing or invalid feature_names_sha256 in metadata.json."
+                return
+            if self.feature_names_sha256 != expected_features_sha:
+                self.load_error = "feature_names.json SHA-256 mismatch against metadata.json."
+                return
+
+        self.expected_features = validated_features
 
         ser_fmt = meta_raw.get("serialization_format")
         if ser_fmt is not None and str(ser_fmt).strip().lower() != "joblib":

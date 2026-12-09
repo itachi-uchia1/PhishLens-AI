@@ -4,7 +4,7 @@
 >
 > - **Status:** `TESTED` (`ml_engine/` ready for backend plug-in; stop before modifying backend files per review boundary)
 > - **Active Model (`v3`):** `ml_engine/models/model.pkl` (`ml_engine/models/archive/model_v3.pkl`) — SHA-256 `5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484` (`serialization_format: "joblib"`, `classes: [0, 1]`, `supports_predict_proba: true`)
-> - **Feature Contract (`feature_names.json`):** `18` features — SHA-256 `80bf962e5141779c879b73ce01af1fd4c10fcf64d94070334c9cee265f31875f` (see [contracts/FEATURE_CONTRACT.md](contracts/FEATURE_CONTRACT.md))
+> - **Feature Contract (`feature_names.json`):** `18` features — Canonical LF UTF-8 SHA-256 `4b77765e3348b2fef47aac816a1fd567605fc1a34bf42480e132ddc1587e7ff7` (see [contracts/FEATURE_CONTRACT.md](contracts/FEATURE_CONTRACT.md))
 > - **Inference Adapter Contract:** [contracts/INFERENCE_ADAPTER_CONTRACT.md](contracts/INFERENCE_ADAPTER_CONTRACT.md)
 > - **Preserved Archives:** `model_v2.pkl` (`58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7`, Python 3.14.7/sklearn 1.9.1) and `model_v1.pkl` (`58c8614d8cdb6b88e5773722d0ca866eb59cc0b0b72172c06e4106f470be07c3`)
 > - **Verification & Quality Gates:** `36/36 pytest` in `Python 3.11.15` (`scikit-learn==1.5.0`, `joblib==1.4.2`) AND `36/36 pytest` in `Python 3.14.7` | `ruff check scripts/ tests/` clean | `mypy scripts/` clean (`11 source files`) | `python -m scripts.verify_my_part` `5/5 PASS` (in Python 3.11.15)
@@ -79,7 +79,7 @@ Current active **v3 Hybrid (Real-World Threat Feeds + Synthetic DOM/UPI Quishing
 - `joblib_version`: `1.4.2`
 - `classes`: `[0, 1]` (`0` = benign, `1` = phishing; `supports_predict_proba: true`)
 - `sha256`: `5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484`
-- `feature_names_sha256`: `80bf962e5141779c879b73ce01af1fd4c10fcf64d94070334c9cee265f31875f`
+- `feature_names_sha256`: `4b77765e3348b2fef47aac816a1fd567605fc1a34bf42480e132ddc1587e7ff7` (canonical LF-normalized UTF-8 digest)
 - `dataset_size`: `13,500` (`9,500` real URLs + `4,000` synthetic DOM/UPI Quishing samples across `9,267` unique registered domains)
 
 `scripts/ml_interface.py`, `scripts/feature_extraction.py`, and `scripts/sanitizer.py` use strictly **Python 3.11+ compatible syntax** and package-relative imports so `backend/` can import `ml_engine.scripts.ml_interface` directly when the repository root is on `PYTHONPATH`. See `ml_engine/requirements-py311.txt` for missing backend packages (`beautifulsoup4`, `levenshtein`) that must still be added to `backend/requirements.txt` during backend connection.

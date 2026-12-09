@@ -2,7 +2,7 @@
   "version": "v3",
   "trained_at": "2026-12-09T07:40:29.965417+00:00",
   "sha256": "5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484",
-  "feature_names_sha256": "80bf962e5141779c879b73ce01af1fd4c10fcf64d94070334c9cee265f31875f",
+  "feature_names_sha256": "4b77765e3348b2fef47aac816a1fd567605fc1a34bf42480e132ddc1587e7ff7",
   "serialization_format": "joblib",
   "python_version": "3.11.15",
   "sklearn_version": "1.5.0",

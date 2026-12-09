@@ -35,7 +35,7 @@ ml = MLInterface.from_model_path(
 health = ml.health()
 ```
 
-- `strict_version_check=True` (recommended in backend production startup): verifies `python_version` (`major.minor`), `sklearn_version`, `joblib_version`, `serialization_format == "joblib"`, SHA-256 of both `model.pkl` and `feature_names.json`, `hasattr(model, "predict_proba")`, `n_features_in_ == 18`, `classes_ == [0, 1]`, and zero unpickle warnings. Any mismatch fails closed (`is_ready=False`, `status="unavailable"`).
+- `strict_version_check=True` (recommended in backend production startup): verifies `python_version` (`major.minor`), `sklearn_version`, `joblib_version`, `serialization_format == "joblib"`, SHA-256 of `model.pkl` and canonical LF-normalized UTF-8 SHA-256 of `feature_names.json` (portable across Linux/macOS LF and Windows CRLF checkouts), `hasattr(model, "predict_proba")`, `n_features_in_ == 18`, `classes_ == [0, 1]`, and zero unpickle warnings. Any mismatch fails closed (`is_ready=False`, `status="unavailable"`).
 
 ### 2.2 `MLInterface.health()` Output Schema
 
@@ -44,7 +44,7 @@ health = ml.health()
   "status": "ok",
   "model_version": "v3",
   "sha256": "5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484",
-  "feature_names_sha256": "80bf962e5141779c879b73ce01af1fd4c10fcf64d94070334c9cee265f31875f",
+  "feature_names_sha256": "4b77765e3348b2fef47aac816a1fd567605fc1a34bf42480e132ddc1587e7ff7",
   "serialization_format": "joblib",
   "python_version": "3.11.15",
   "sklearn_version": "1.5.0",

@@ -17,7 +17,11 @@ import pytest
 import sklearn
 
 from scripts.feature_extraction import FEATURE_NAMES
-from scripts.ml_interface import MLInterface
+from scripts.ml_interface import (
+    MLInterface,
+    canonicalize_feature_names_bytes,
+    compute_canonical_feature_names_sha256,
+)
 from scripts.sanitizer import sanitize_for_llm
 
 _ML_ENGINE_ROOT = Path(__file__).resolve().parents[1]
@@ -267,6 +271,145 @@ def test_ml_interface_package_root_importability(monkeypatch: pytest.MonkeyPatch
     adapter = mod.MLInterface(_MODELS_DIR)
     assert adapter.is_ready is True
     assert hasattr(san_mod, "sanitize_for_llm")
+
+
+def _write_feature_bundle(
+    dst_dir: Path,
+    features_bytes: bytes,
+    *,
+    feature_names_sha256: str | None = None,
+    drop_feature_digest: bool = False,
+) -> None:
+    """Write an isolated bundle with custom feature_names.json bytes and metadata digest."""
+    _copy_valid_bundle(dst_dir)
+    (dst_dir / "feature_names.json").write_bytes(features_bytes)
+    meta_path = dst_dir / "metadata.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if drop_feature_digest:
+        meta.pop("feature_names_sha256", None)
+    elif feature_names_sha256 is not None:
+        meta["feature_names_sha256"] = feature_names_sha256
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+
+def _assert_fails_closed(bundle_dir: Path, expected_error_substr: str) -> None:
+    """Verify MLInterface refuses loading and never returns SAFE on invalid bundles."""
+    adapter = MLInterface(bundle_dir, verify_sha256=True, strict_version_check=True)
+    assert adapter.is_ready is False
+    assert expected_error_substr.lower() in str(adapter.load_error).lower()
+    health = adapter.health()
+    assert health["status"] == "unavailable"
+    assert health["runtime_compatible"] is False
+    prediction = adapter.predict("https://sbi.co.in/login")
+    assert prediction["status"] == "unavailable"
+    assert prediction["prediction"] == "UNAVAILABLE"
+    assert prediction["risk_probability"] is None
+    assert prediction["risk_score_100"] is None
+
+
+@pytest.mark.parametrize(
+    ("eol_name", "newline_seq"),
+    [
+        ("lf", "\n"),
+        ("crlf", "\r\n"),
+        ("cr", "\r"),
+    ],
+)
+def test_feature_names_line_ending_portability(
+    tmp_path: Path,
+    eol_name: str,
+    newline_seq: str,
+) -> None:
+    """Verify equivalent LF, CRLF, and standalone CR feature files verify and predict identically."""
+    fixtures = json.loads(_CONTRACT_FIXTURES.read_text(encoding="utf-8"))
+    expected_canonical = fixtures["feature_names_sha256"]
+    lf_text = json.dumps(FEATURE_NAMES, indent=2) + "\n"
+    raw_bytes = lf_text.replace("\n", newline_seq).encode("utf-8")
+
+    normalized_text, actual_digest = canonicalize_feature_names_bytes(raw_bytes)
+    assert normalized_text == lf_text
+    assert actual_digest == expected_canonical
+
+    bundle_dir = tmp_path / f"bundle_{eol_name}"
+    _write_feature_bundle(bundle_dir, raw_bytes)
+    assert compute_canonical_feature_names_sha256(bundle_dir / "feature_names.json") == expected_canonical
+
+    ml = MLInterface(bundle_dir, verify_sha256=True, strict_version_check=True)
+    assert ml.is_ready is True
+    health = ml.health()
+    assert health["status"] == "ok"
+    assert health["runtime_compatible"] is True
+    assert health["feature_names_sha256"] == expected_canonical
+    assert health["error"] is None
+
+    benign_case = fixtures["cases"]["benign_portal"]
+    _assert_prediction_matches(ml.predict(**benign_case["input"]), benign_case["expected_output"])
+
+
+def test_feature_names_integrity_and_schema_rejections(tmp_path: Path) -> None:
+    """Verify tampered/invalid feature files, bad metadata digests, and missing/tampered artifacts fail closed."""
+    canonical_payloads: list[tuple[str, object, str]] = [
+        ("modified_name", ["url_len", *FEATURE_NAMES[1:]], "modified or mismatched"),
+        ("reordered", [FEATURE_NAMES[1], FEATURE_NAMES[0], *FEATURE_NAMES[2:]], "ordering"),
+        ("missing_feature", FEATURE_NAMES[:-1], "missing required features"),
+        ("extra_feature", [*FEATURE_NAMES, "extra_signal"], "unexpected extra features"),
+        ("duplicate_18", [FEATURE_NAMES[0], FEATURE_NAMES[0], *FEATURE_NAMES[2:]], "duplicate"),
+        ("duplicate_19", [*FEATURE_NAMES, FEATURE_NAMES[0]], "duplicate"),
+        ("structure_dict", {"features": FEATURE_NAMES}, "invalid feature_names.json structure"),
+        ("structure_scalar", "url_length", "invalid feature_names.json structure"),
+        ("structure_ints", list(range(18)), "invalid feature_names.json structure"),
+        ("structure_blank", ["   ", *FEATURE_NAMES[1:]], "invalid feature_names.json structure"),
+    ]
+
+    for case_name, payload, err_substr in canonical_payloads:
+        payload_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+        _, forged_digest = canonicalize_feature_names_bytes(payload_bytes)
+
+        orig_meta_dir = tmp_path / f"{case_name}_orig_meta"
+        _write_feature_bundle(orig_meta_dir, payload_bytes)
+        _assert_fails_closed(orig_meta_dir, err_substr)
+
+        forged_meta_dir = tmp_path / f"{case_name}_forged_meta"
+        _write_feature_bundle(forged_meta_dir, payload_bytes, feature_names_sha256=forged_digest)
+        _assert_fails_closed(forged_meta_dir, err_substr)
+
+    # 9. Invalid UTF-8 bytes
+    utf8_dir = tmp_path / "invalid_utf8"
+    _write_feature_bundle(utf8_dir, b'\xff\xfe["url_length"]')
+    _assert_fails_closed(utf8_dir, "invalid utf-8")
+
+    # 10. Malformed JSON
+    malformed_dir = tmp_path / "malformed_json"
+    _write_feature_bundle(malformed_dir, b'["url_length", ')
+    _assert_fails_closed(malformed_dir, "failed to parse feature_names.json")
+
+    # 11. Incorrect / missing / blank metadata digest & altered formatting
+    valid_lf_bytes = (json.dumps(FEATURE_NAMES, indent=2) + "\n").encode("utf-8")
+    wrong_digest_dir = tmp_path / "wrong_metadata_digest"
+    _write_feature_bundle(wrong_digest_dir, valid_lf_bytes, feature_names_sha256="0" * 64)
+    _assert_fails_closed(wrong_digest_dir, "feature_names.json sha-256 mismatch")
+
+    blank_digest_dir = tmp_path / "blank_metadata_digest"
+    _write_feature_bundle(blank_digest_dir, valid_lf_bytes, feature_names_sha256="")
+    _assert_fails_closed(blank_digest_dir, "missing or invalid feature_names_sha256")
+
+    missing_digest_dir = tmp_path / "missing_metadata_digest"
+    _write_feature_bundle(missing_digest_dir, valid_lf_bytes, drop_feature_digest=True)
+    _assert_fails_closed(missing_digest_dir, "missing or invalid feature_names_sha256")
+
+    # 12. Missing feature_names.json
+    missing_file_dir = tmp_path / "missing_feature_file"
+    _copy_valid_bundle(missing_file_dir)
+    (missing_file_dir / "feature_names.json").unlink()
+    _assert_fails_closed(missing_file_dir, "missing required ml artifact: feature_names.json")
+
+    # 13. Tampered model artifact (single-byte bit flip on real model.pkl)
+    tampered_model_dir = tmp_path / "tampered_model_single_byte"
+    _copy_valid_bundle(tampered_model_dir)
+    orig_bytes = bytearray((tampered_model_dir / "model.pkl").read_bytes())
+    orig_bytes[-1] ^= 0xFF
+    (tampered_model_dir / "model.pkl").write_bytes(bytes(orig_bytes))
+    _assert_fails_closed(tampered_model_dir, "model sha-256 checksum mismatch")
 
 
 # Coded so far: Added contract reproduction, strict version/hash checks, fail-closed security tests, root package import test, and <50ms P95 latency checks for MLInterface.
