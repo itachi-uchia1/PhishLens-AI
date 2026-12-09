@@ -159,16 +159,19 @@ async def test_fastapi_lifespan_initializes_isolated_db_readiness_and_cleans_up(
             ready_res = live_client.get("/ready")
             assert ready_res.status_code == 200
             ready_body = ready_res.json()
-            assert ready_body["status"] == "scaffold_ready"
+            assert ready_body["status"] == "ready"
             assert ready_body["database_initialized"] is True
             assert ready_body["subsystems"]["database"] == "ready"
 
-            # Verify production analyze endpoint remains unimplemented placeholder.
+            # Wire mock HTTP client on app.state so /api/v1/analyze uses mocked TI safely.
+            app.state.http_client = mock_http
             analyze_res = live_client.post(
                 "/api/v1/analyze",
-                json={"url": "https://example.test/"},
+                json={"input_type": "url", "content": "https://example.test/"},
             )
-            assert analyze_res.status_code == 501
+            assert analyze_res.status_code == 200
+            assert analyze_res.json()["final_decision"] == "WARN"
+            assert analyze_res.json()["incomplete_analysis"] is True
 
         # After lifespan shutdown, database resources are disposed cleanly.
         assert app.state.http_ready is False

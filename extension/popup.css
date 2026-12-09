@@ -28,6 +28,11 @@ body[data-verdict="critical"] {
   --active-glow: var(--accent-critical-glow);
 }
 
+body[data-verdict="unverified"] {
+  --active-accent: #ea580c;
+  --active-glow: rgba(234, 88, 12, 0.34);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -1268,4 +1273,99 @@ body[data-verdict="critical"] .verdict-pill {
   word-break: break-all;
 }
 
-/* What we have coded so far: Styled upgraded 3-tab Cyber-HUD popup.css with vector breakdown bars, field chips, UPI forensics grid, laser dropzone beam, and Active Defense controls. */
+.gateway-auth-alert {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(154, 52, 18, 0.28);
+  border: 1px solid rgba(251, 146, 60, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gateway-auth-alert[hidden] {
+  display: none;
+}
+
+.gateway-auth-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gateway-auth-copy strong {
+  font-size: 11px;
+  color: #fed7aa;
+}
+
+.gateway-auth-copy span {
+  font-size: 10px;
+  color: #ffedd5;
+  line-height: 1.3;
+}
+
+.gw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.gw-label {
+  font: 700 9.5px/1.1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+}
+
+.gw-id-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gw-id-value {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #7dd3fc;
+  font: 600 10.5px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gw-input {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(2, 6, 23, 0.76);
+  color: var(--text-primary);
+  font: 500 11.2px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  outline: none;
+}
+
+.gw-input:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
+}
+
+.gw-actions {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.gw-clear-btn {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+/* What we have coded so far: Styled upgraded 4-tab Cyber-HUD popup.css with unverified fail-closed theme, gateway auth banner, session token form controls, vector breakdown bars, and Active Defense controls. */

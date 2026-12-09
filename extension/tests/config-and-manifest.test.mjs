@@ -50,8 +50,11 @@ test("manifest.json is valid Manifest V3 and all referenced files exist", () => 
 });
 
 test("config.js is the ONLY extension file containing environment API URLs", () => {
-  assert.ok(CONFIG.ML_API_URL.startsWith("http"));
-  assert.ok(CONFIG.BACKEND_API_URL.startsWith("http"));
+  assert.ok(CONFIG.GATEWAY_BASE_URL.startsWith("http"));
+  assert.ok(CONFIG.ENDPOINTS.SCANS.startsWith("/api/v1/integrations/"));
+  assert.ok(CONFIG.ENDPOINTS.FEEDBACK.startsWith("/api/v1/integrations/"));
+  assert.equal("ML_API_URL" in CONFIG, false);
+  assert.equal("BACKEND_API_URL" in CONFIG, false);
 
   const extensionRuntimeFiles = [
     "manifest.json",
@@ -64,6 +67,7 @@ test("config.js is the ONLY extension file containing environment API URLs", () 
     "offscreen.html",
     "offscreen.js",
     path.join("lib", "analyzer.js"),
+    path.join("lib", "gateway.js"),
     path.join("lib", "heuristics.js"),
     path.join("utils", "qr-scanner.js"),
   ];
@@ -72,6 +76,7 @@ test("config.js is the ONLY extension file containing environment API URLs", () 
     /https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i,
     /\/api\/feedback/i,
     /\/predict\b/i,
+    /\/api\/v1\/integrations\//i,
   ];
 
   for (const rel of extensionRuntimeFiles) {
@@ -134,6 +139,7 @@ test("every authored extension code file ends with a progress summary comment", 
     "popup.css",
     "popup.js",
     path.join("lib", "analyzer.js"),
+    path.join("lib", "gateway.js"),
     path.join("lib", "heuristics.js"),
     path.join("utils", "qr-scanner.js"),
     path.join("mocks", "ml-server.mjs"),

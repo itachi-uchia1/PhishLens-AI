@@ -9,9 +9,8 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CONFIG } from "../config.js";
-import { createBackendServer } from "../mocks/backend-server.mjs";
-import { createMlServer } from "../mocks/ml-server.mjs";
+import { createBackendServer, DEFAULT_BACKEND_MOCK_URL } from "../mocks/backend-server.mjs";
+import { createMlServer, DEFAULT_ML_MOCK_URL } from "../mocks/ml-server.mjs";
 
 async function listenEphemeral(server) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -23,7 +22,7 @@ test("Mock ML server logs POST payloads and scores safe/suspicious/critical", as
   const logs = [];
   const server = createMlServer({ logger: (msg) => logs.push(msg) });
   const baseUrl = await listenEphemeral(server);
-  const mlPath = new URL(CONFIG.ML_API_URL).pathname;
+  const mlPath = new URL(DEFAULT_ML_MOCK_URL).pathname;
 
   try {
     const health = await fetch(`${baseUrl}/health`);
@@ -64,7 +63,7 @@ test("Mock Backend server grows feedback-log.json atomically and blocks path tra
     logger: () => {},
   });
   const baseUrl = await listenEphemeral(server);
-  const feedbackPath = new URL(CONFIG.BACKEND_API_URL).pathname;
+  const feedbackPath = new URL(DEFAULT_BACKEND_MOCK_URL).pathname;
 
   try {
     const actions = ["override", "confirm_scam", "false_alarm"];

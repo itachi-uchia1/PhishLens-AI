@@ -12,6 +12,7 @@ from sqlalchemy import (
     Dialect,
     Float,
     ForeignKey,
+    Index,
     Integer,
     MetaData,
     String,
@@ -245,6 +246,62 @@ class SystemEvent(Base):
         UTCDateTime(),
         nullable=False,
         default=utcnow,
+        index=True,
+    )
+
+
+class IntegrationIdempotency(Base):
+    """Database-enforced concurrency-safe idempotency reservation records."""
+
+    __tablename__ = "integration_idempotency"
+    __table_args__ = (
+        UniqueConstraint(
+            "client_id",
+            "scope",
+            "idempotency_key",
+            name="uq_integration_idempotency_key",
+        ),
+        Index(
+            "ix_integration_idempotency_lookup",
+            "client_id",
+            "scope",
+            "idempotency_key",
+        ),
+        CheckConstraint(
+            "status IN ('processing', 'completed', 'failed')",
+            name="integration_idempotency_status_valid",
+        ),
+        CheckConstraint(
+            "scope IN ('scan', 'feedback')",
+            name="integration_idempotency_scope_valid",
+        ),
+        CheckConstraint(
+            "lease_generation >= 1",
+            name="integration_idempotency_lease_generation_valid",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    client_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    lease_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    lease_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    resource_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    response_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(),
+        nullable=False,
+        default=utcnow,
+        index=True,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(),
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
         index=True,
     )
 

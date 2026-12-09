@@ -12,7 +12,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import analyze_router, feedback_router, health_router, stats_router
+from app.api import (
+    analyze_router,
+    feedback_router,
+    health_router,
+    integrations_router,
+    stats_router,
+)
 from app.config import Settings, get_settings
 from app.database.session import close_database, init_database
 from app.schemas.response import RootResponse
@@ -80,7 +86,13 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         allow_origins=list(settings.CORS_ORIGINS),
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept"],
+        allow_headers=[
+            "Content-Type",
+            "Accept",
+            "Authorization",
+            "X-PhishLens-Client-Id",
+            "X-PhishLens-Integration-Key",
+        ],
     )
 
     @application.middleware("http")
@@ -115,6 +127,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(analyze_router)
+    application.include_router(integrations_router)
     application.include_router(feedback_router)
     application.include_router(stats_router)
 

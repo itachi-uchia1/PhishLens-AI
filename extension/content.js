@@ -852,6 +852,12 @@
 
     const isCritical = assessment.verdict === "critical" || assessment.risk_level === "HIGH";
     const isSuspicious = assessment.verdict === "suspicious" || assessment.risk_level === "MEDIUM";
+    const isUnverified =
+      assessment.verdict === "unverified" ||
+      assessment.risk_level === "UNKNOWN" ||
+      assessment.backend_state === "UNAVAILABLE" ||
+      assessment.backend_state === "AUTHENTICATION_REQUIRED" ||
+      assessment.backend_state === "INVALID_RESPONSE";
     const strictLocksSuspicious = assessment.defense_mode === "strict" && isSuspicious;
     const manualLocked = Boolean(assessment.manual_lock);
 
@@ -934,7 +940,7 @@
           },
         }
       );
-    } else if (isSuspicious) {
+    } else if (isSuspicious || isUnverified) {
       state.lockAllFormControls = false;
       if (state.locked) {
         state.locked = false;
@@ -958,7 +964,7 @@
           }
         );
       }
-    } else {
+    } else if (assessment.verdict === "safe" && assessment.authoritative !== false) {
       state.lockAllFormControls = false;
       warningApi?.removeSuspiciousBanner();
       if (state.locked) {
@@ -966,6 +972,29 @@
         stopLockMutationGuard();
         unlockSensitiveControls();
       }
+    } else {
+      state.lockAllFormControls = false;
+      warningApi?.removeSuspiciousBanner();
+      warningApi?.mountSuspiciousBanner(
+        {
+          ...assessment,
+          verdict: "unverified",
+          backend_state: assessment.backend_state || "UNAVAILABLE",
+          forms_locked: false,
+          locked_count: 0,
+        },
+        {
+          onDismiss: () => {
+            state.dismissedWarningForUrl = window.location.href;
+          },
+          onToggleManualLock: async () => {
+            await safeSendMessage({
+              type: "PHISHLENS_SET_MANUAL_LOCK",
+              locked: true,
+            });
+          },
+        }
+      );
     }
   }
 
@@ -1015,6 +1044,17 @@
     });
     if (response?.ok && response.assessment) {
       applyAssessment(response.assessment);
+    } else {
+      applyAssessment({
+        ok: false,
+        authoritative: false,
+        verdict: "unverified",
+        risk_level: "UNKNOWN",
+        risk_score: null,
+        backend_state: "UNAVAILABLE",
+        summary: response?.error || "Background security verification unavailable.",
+        flags: [],
+      });
     }
   }
 

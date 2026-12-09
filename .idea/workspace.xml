@@ -5,29 +5,45 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="4526ee7d-abc6-49cf-b207-5eea24f74586" name="Changes" comment="new addition">
-      <change afterPath="$PROJECT_DIR$/.idea/pySourceRootDetection.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/.env.example" beforeDir="false" afterPath="$PROJECT_DIR$/backend/.env.example" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/app/api/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/api/__init__.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/app/api/analyze.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/api/analyze.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/api/health.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/api/health.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/config.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/app/database/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/database/__init__.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/database/crud.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/database/crud.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/database/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/database/models.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/database/session.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/database/session.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/main.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/schemas/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/schemas/__init__.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/app/schemas/policy.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/schemas/policy.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/app/schemas/request.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/schemas/request.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/schemas/response.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/schemas/response.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/services/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/services/__init__.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/app/services/llm_analyzer.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/services/llm_analyzer.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/app/services/ml_inference.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/services/ml_inference.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/app/services/policy_guard.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/services/policy_guard.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/app/services/sanitizer.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/services/sanitizer.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/app/services/threat_intel.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/services/threat_intel.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/app/utils/domain.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/app/utils/domain.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/docs/BACKEND_SETUP.md" beforeDir="false" afterPath="$PROJECT_DIR$/backend/docs/BACKEND_SETUP.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/pyproject.toml" beforeDir="false" afterPath="$PROJECT_DIR$/backend/pyproject.toml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/requirements.txt" beforeDir="false" afterPath="$PROJECT_DIR$/backend/requirements.txt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/backend/tests/conftest.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/tests/conftest.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/tests/test_backend_database.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/tests/test_backend_database.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/tests/test_llm_configuration_integration.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/tests/test_llm_configuration_integration.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/tests/test_llm_providers.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/tests/test_llm_providers.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/tests/test_llm_providers_integration.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/tests/test_llm_providers_integration.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/tests/test_sanitization_integration.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/tests/test_sanitization_integration.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/backend/tests/test_scaffold.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/tests/test_scaffold.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/backend/tests/test_threat_intel_integration.py" beforeDir="false" afterPath="$PROJECT_DIR$/backend/tests/test_threat_intel_integration.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/extension/README.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/background.js" beforeDir="false" afterPath="$PROJECT_DIR$/extension/background.js" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/config.js" beforeDir="false" afterPath="$PROJECT_DIR$/extension/config.js" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/content.js" beforeDir="false" afterPath="$PROJECT_DIR$/extension/content.js" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/dist/phishlens-ai-extension-v1.0.0.zip" beforeDir="false" afterPath="$PROJECT_DIR$/extension/dist/phishlens-ai-extension-v1.0.0.zip" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/dist/phishlens-ai-extension-v1.0.0.zip.sha256" beforeDir="false" afterPath="$PROJECT_DIR$/extension/dist/phishlens-ai-extension-v1.0.0.zip.sha256" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/lib/analyzer.js" beforeDir="false" afterPath="$PROJECT_DIR$/extension/lib/analyzer.js" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/mocks/backend-server.mjs" beforeDir="false" afterPath="$PROJECT_DIR$/extension/mocks/backend-server.mjs" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/mocks/ml-server.mjs" beforeDir="false" afterPath="$PROJECT_DIR$/extension/mocks/ml-server.mjs" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/popup.css" beforeDir="false" afterPath="$PROJECT_DIR$/extension/popup.css" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/popup.html" beforeDir="false" afterPath="$PROJECT_DIR$/extension/popup.html" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/popup.js" beforeDir="false" afterPath="$PROJECT_DIR$/extension/popup.js" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/tests/config-and-manifest.test.mjs" beforeDir="false" afterPath="$PROJECT_DIR$/extension/tests/config-and-manifest.test.mjs" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/tests/heuristics-and-analyzer.test.mjs" beforeDir="false" afterPath="$PROJECT_DIR$/extension/tests/heuristics-and-analyzer.test.mjs" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/tests/mock-servers.test.mjs" beforeDir="false" afterPath="$PROJECT_DIR$/extension/tests/mock-servers.test.mjs" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/extension/warning.js" beforeDir="false" afterPath="$PROJECT_DIR$/extension/warning.js" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -325,7 +341,15 @@
       <option name="project" value="LOCAL" />
       <updated>1796570321859</updated>
     </task>
-    <option name="localTasksCounter" value="5" />
+    <task id="LOCAL-00005" summary="new addition">
+      <option name="closed" value="true" />
+      <created>1796736135314</created>
+      <option name="number" value="00005" />
+      <option name="presentableId" value="LOCAL-00005" />
+      <option name="project" value="LOCAL" />
+      <updated>1796736135314</updated>
+    </task>
+    <option name="localTasksCounter" value="6" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">

@@ -23,6 +23,7 @@ from app.schemas.llm import (
     LLMTrustBoundaryContext,
     SanitizedUntrustedPayload,
 )
+from app.schemas.policy import PolicyDecision, PolicyEvaluationInput
 from app.schemas.sanitization import (
     RawEvidenceSummary,
     RedactionMetadata,
@@ -35,7 +36,7 @@ from app.services.llm_analyzer import LLMAnalyzerService
 from app.services.llm_base import FIXED_SYSTEM_INSTRUCTIONS, build_llm_analysis_request
 from app.services.nvidia_nim_client import NvidiaNimClient
 from app.services.openrouter_client import OpenRouterClient
-from app.services.policy_guard import evaluate_policy_placeholder
+from app.services.policy_guard import evaluate_policy
 from app.services.sanitizer import InputSanitizationService
 
 _NIM_SECRET = "nvapi-synthetic-test-key-0001"
@@ -532,8 +533,16 @@ async def test_invalid_provenance_rejected_before_http_and_advisory_invariants()
     assert adv.can_authorize_safe is False
     assert adv.risk_assessment == LLMRiskAssessmentLevel.LOW_RISK_SIGNAL
 
-    with pytest.raises(NotImplementedError):
-        await evaluate_policy_placeholder()
+    policy_verdict = evaluate_policy(
+        PolicyEvaluationInput(
+            submitted_target="https://login.phish-test.example/auth",
+            target_type=SanitizerInputType.HTML,
+            sanitization_result=valid_sanitized,
+            llm_result=adv,
+        ),
+        settings=settings,
+    )
+    assert policy_verdict.final_decision != PolicyDecision.ALLOW
 
 
 async def test_nvidia_nim_default_model_env_override_and_disabled_flags(

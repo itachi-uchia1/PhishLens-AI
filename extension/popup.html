@@ -6,7 +6,7 @@
     <title>PhishLens AI</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
-  <body data-verdict="safe">
+  <body data-verdict="unverified">
     <div class="hud-shell">
       <div class="ambient-glow" aria-hidden="true"></div>
       <div class="grid-vignette" aria-hidden="true"></div>
@@ -98,6 +98,17 @@
           <span>Defense</span>
           <span id="tab-defense-badge" class="tab-badge tab-badge-warn" hidden>0</span>
         </button>
+        <button
+          id="tab-btn-gateway"
+          class="hud-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-gateway"
+        >
+          <span>Gateway</span>
+          <span id="tab-gateway-badge" class="tab-badge tab-badge-warn" hidden>!</span>
+        </button>
       </nav>
 
       <main id="panel-shield" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-shield">
@@ -161,13 +172,21 @@
                 <span id="risk-score" class="score-value">--</span>
                 <span class="score-denom">/100</span>
               </div>
-              <span id="verdict-pill" class="verdict-pill">SAFE · LOW</span>
+              <span id="verdict-pill" class="verdict-pill">UNVERIFIED</span>
             </div>
           </div>
 
           <p id="verdict-summary" class="verdict-summary">
-            Analyzing page DOM and origin telemetry...
+            Waiting for Central Policy Guard verification...
           </p>
+
+          <div id="gateway-auth-alert" class="gateway-auth-alert" hidden>
+            <div class="gateway-auth-copy">
+              <strong id="gateway-auth-title">Gateway Verification Required</strong>
+              <span id="gateway-auth-detail">Configure your session token in Gateway settings to enable backend scans.</span>
+            </div>
+            <button id="btn-open-gateway-tab" class="quick-btn" type="button">Setup Auth</button>
+          </div>
 
           <div class="vector-bars" aria-label="Threat vector breakdown">
             <div class="vbar-cell">
@@ -393,9 +412,84 @@
           </p>
         </div>
       </section>
+
+      <section id="panel-gateway" class="tab-panel" hidden role="tabpanel" aria-labelledby="tab-btn-gateway">
+        <div class="defense-card">
+          <div class="section-header">
+            <span class="section-title">SESSION AUTHENTICATION</span>
+            <span id="gw-token-state" class="count-badge">NO TOKEN</span>
+          </div>
+          <p class="qr-summary-text">
+            Session tokens are stored write-only inside trusted MV3 session memory and never persisted to disk or exposed to content scripts.
+          </p>
+
+          <div class="gw-field">
+            <label class="gw-label" for="gw-extension-id">EXTENSION ID (FOR BACKEND ALLOWLIST)</label>
+            <div class="gw-id-row">
+              <code id="gw-extension-id" class="gw-id-value">--</code>
+              <button id="btn-copy-ext-id" class="copy-btn" type="button">Copy ID</button>
+            </div>
+          </div>
+
+          <div class="gw-field">
+            <label class="gw-label" for="gw-base-url">GATEWAY BASE URL</label>
+            <input
+              id="gw-base-url"
+              class="gw-input"
+              type="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Loaded from config.js"
+            />
+          </div>
+
+          <div class="gw-field">
+            <label class="gw-label" for="gw-client-id">CLIENT IDENTIFIER</label>
+            <input
+              id="gw-client-id"
+              class="gw-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="phishlens-chrome-extension"
+            />
+          </div>
+
+          <div class="gw-field">
+            <label class="gw-label" for="gw-session-token">SESSION BEARER TOKEN (WRITE-ONLY)</label>
+            <input
+              id="gw-session-token"
+              class="gw-input"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Paste session token (cleared from input after save)"
+            />
+          </div>
+
+          <div class="gw-actions">
+            <button id="btn-gw-save" class="qr-primary-btn" type="button">Save &amp; Rescan</button>
+            <button id="btn-gw-test" class="sweep-btn" type="button">Test Health</button>
+            <button id="btn-gw-clear" class="sweep-btn gw-clear-btn" type="button">Clear Token</button>
+          </div>
+          <div id="gw-status-msg" class="feedback-status" role="status" aria-live="polite">
+            Configure backend URL and session token, then click Save &amp; Rescan.
+          </div>
+        </div>
+
+        <div class="defense-card">
+          <div class="section-header">
+            <span class="section-title">LAST GATEWAY SCAN</span>
+            <span id="gw-scan-id-badge" class="count-badge">NO SCAN</span>
+          </div>
+          <p id="gw-diagnostics-output" class="qr-summary-text">
+            No diagnostics run in this popup session.
+          </p>
+        </div>
+      </section>
     </div>
 
     <script type="module" src="popup.js"></script>
   </body>
 </html>
-<!-- What we have coded so far: Upgraded 3-tab Cyber-HUD popup.html with protocol badge, threat vector breakdown bars, UPI forensics grid, and Active Defense command panel. -->
+<!-- What we have coded so far: Upgraded 4-tab Cyber-HUD popup.html with fail-closed unverified UI, protocol badge, threat vector breakdown bars, UPI forensics grid, Active Defense command panel, and Gateway Session Auth panel. -->

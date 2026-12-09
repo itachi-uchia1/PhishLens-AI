@@ -1,99 +1,101 @@
 # PhishLens AI — Browser Extension (Manifest V3)
 
-Preproduction security-focused Chrome Manifest V3 browser extension featuring URL/DOM/form extraction, an obsidian Cyber-HUD popup with active protection toggle, offline bundled QR scanner (`captureVisibleTab` screen scan, upload/paste, page sweep, and right-click alert), and an isolated Shadow DOM Warning & Defense Interface (`warning.js`).
+Security-focused Chrome Manifest V3 browser extension integrated directly with the FastAPI **PhishLens AI Central Integration Gateway** (`/api/v1/integrations/*`), featuring URL/DOM/form extraction, a 4-tab obsidian Cyber-HUD (`Live Shield`, `Scan QR`, `Defense`, `Gateway`), offline bundled QR decoding, an isolated Shadow DOM Warning & Defense Interface (`warning.js`), and strict **fail-closed** Policy Guard verdict enforcement.
 
 ## Architecture & Directory Map
 
 ```text
 extension/
 ├── manifest.json            # Manifest V3 (activeTab, scripting, storage, tabs, contextMenus, offscreen; strict CSP)
-├── config.js                # ONLY extension file requiring URL edits for production
-├── background.js            # MV3 ES-module service worker: message broker, analyzeThreat(payload), captureVisibleTab, session state
-├── warning.js               # Dedicated Shadow DOM Warning & Defense Interface (HIGH interstitial, MEDIUM banner, Re-Lock)
-├── content.js               # URL/query/DOM/form extraction, hidden iframe/obfuscated script/mismatched link inspection, debounced MutationObserver
+├── config.js                # Single source of truth for Central Gateway base URL, v1 endpoints, client ID, bounds (no secrets)
+├── background.js            # MV3 ES-module service worker: session token storage (TRUSTED_CONTEXTS), analyzeThreat, feedback
+├── warning.js               # Shadow DOM Warning & Defense Interface (BLOCK shield, WARN/UNVERIFIED banner, Re-Lock)
+├── content.js               # URL/query/DOM/form extraction, fail-closed unverified handling, active form/clipboard locks
 ├── offscreen.html / .js     # Multi-pass offline QR canvas decoder (bundled jsQR + BarcodeDetector fallback)
-├── popup.html / .css / .js  # Dark Cyber-HUD: protection toggle, LOW/MEDIUM/HIGH gauge, collapsible DOM flags & forms, Scan QR tab
+├── popup.html / .css / .js  # 4-tab Cyber-HUD: Live Shield, Scan QR, Defense, Gateway Session Auth
 ├── lib/
-│   ├── analyzer.js          # URL lexical features, UPI QR parser, dangerous URI classifier, LOW/MEDIUM/HIGH normalizers
-│   └── heuristics.js        # Deterministic phishing signal scoring engine & offline fail-safe fallback
+│   ├── gateway.js           # Versioned Central Gateway v1 client, strict response validator, fail-closed mapper, redactor
+│   ├── analyzer.js          # URL lexical features, UPI QR parser, BACKEND_STATES/VERDICT_LEVELS, fail-closed normalizers
+│   └── heuristics.js        # Local client advisory feature helper (informational only; never overrides Policy Guard)
 ├── utils/
 │   └── qr-scanner.js        # QR payload alert formatting & pre-navigation URL inspection helpers
 ├── vendor/                  # Bundled Apache-2.0 jsQR v1.4.0 (zero CDN / remote script calls)
 ├── assets/icons/            # 16, 32, 48, 128 PNG extension icons
 ├── scripts/
-│   └── package_extension.py # Builds clean MV3 runtime release ZIP + .sha256 inside dist/
-├── mocks/
-│   ├── start-mocks.mjs      # Launches local Mock ML & Mock Backend servers
-│   ├── ml-server.mjs        # Mock ML server (logs POST payloads, returns risk verdicts)
-│   ├── backend-server.mjs   # Mock Backend (appends feedback-log.json + serves test-pages)
-│   └── feedback-log.json    # Persistent JSON array of override / confirm_scam / false_alarm clicks
-├── test-pages/              # Local test fixtures (test-phishing.html, test-scam.html, test-qr.html, test-safe.html, test-suspicious.html)
-├── tests/                   # Built-in node:test unit and integration suite
-└── docs/STEP_LOG.md         # Chronological engineering step log
+│   └── package_extension.py # Builds clean MV3 runtime release ZIP + .sha256 inside dist/ (never contains tokens)
+├── mocks/                   # Standalone legacy local fixture servers (ports 8001/8080; not called by runtime extension)
+├── test-pages/              # Local HTML test fixtures
+└── tests/                   # Built-in node:test unit and gateway integration suite
 ```
 
-## Message-Passing Architecture
+## Central Gateway Contract & Fail-Closed Design
 
-- **`content.js` → `background.js` (`PHISHLENS_ANALYZE_PAGE`)**: Sends extracted URL, `query_params`, `forms_extracted` (`action`, `method`, sensitive fields), `dom_signals` (`hidden_iframes`, `obfuscated_script_count`, `mismatched_links`), and QR candidates on page load and on debounced dynamic DOM additions.
-- **`background.js` → `content.js` (`PHISHLENS_APPLY_ASSESSMENT`)**: Runs `analyzeThreat(payload)` (via `CONFIG.ML_API_URL` with local heuristic fallback) and pushes the normalized `LOW` / `MEDIUM` / `HIGH` verdict to `warning.js` / `content.js`.
-- **`warning.js` → `background.js`**: `"Go Back to Safety"` navigates back or triggers `PHISHLENS_CLOSE_UNSAFE_TAB`; checkbox-gated `"Proceed Anyway (Unsafe)"` logs the tab bypass in `chrome.storage.session` and sends `user_action: "override"` to `CONFIG.BACKEND_API_URL`.
-- **`popup.js` ↔ `background.js`**: Queries `PHISHLENS_GET_POPUP_STATE`, toggles protection via `PHISHLENS_SET_PROTECTION`, captures visible tab screenshots via `PHISHLENS_CAPTURE_VISIBLE_TAB_QR`, decodes uploaded/pasted QRs via `PHISHLENS_SCAN_QR_DATA_URL`, sweeps page images via `PHISHLENS_SCAN_PAGE_QRS`, and records analyst feedback (`confirm_scam` / `false_alarm`).
+The extension delegates final security authority exclusively to the FastAPI backend's Policy Guard (`ALLOW`, `WARN`, `BLOCK`):
 
-## Prerequisites
+- **`POST /api/v1/integrations/scans`**: Sends versioned `IntegrationScanRequest` (`api_version: "1.0"`, `client_id`, `request_id`, `idempotency_key`, `source_channel: "browser_extension"`, `browser_payload`) with headers `X-PhishLens-Client-Id` and `Authorization: Bearer <session_token>`.
+- **`GET /api/v1/integrations/scans/{scan_id}`**: Queries persisted verdict by `scan_id` with strict client ownership isolation.
+- **`POST /api/v1/integrations/feedback`**: Records `override`, `confirm_scam`, or `false_alarm` feedback linked to `scan_id`.
+- **`GET /api/v1/integrations/health` & `/capabilities`**: Used by the popup **Test Health** button without exposing tokens.
 
-- **Node.js** `v20+` (verified on `v26.12.1`; zero `npm install` needed inside `extension/`)
+### Backend Verdict Mapping & Fail-Closed States
+
+| Backend / Error Condition | `backend_state` | UI / Badge Verdict | Extension Behavior |
+|---|---|---|---|
+| Policy Guard `ALLOW` | `SAFE` | `safe` (`SAFE · LOW`) | Clears warning banners; badge empty (`""` or `"QR"`) |
+| Policy Guard `WARN` | `WARN` | `suspicious` (`SUSPICIOUS · MEDIUM`) | Amber `?` badge + top-right Shadow DOM caution banner (locks in Strict mode) |
+| Policy Guard `BLOCK` | `BLOCK` | `critical` (`DANGEROUS · HIGH`) | Red `!` badge + full-screen Shadow DOM shield + locked sensitive inputs |
+| HTTP `401` / `403` / Missing Token | `AUTHENTICATION_REQUIRED` | `unverified` (`AUTH REQUIRED`) | Orange `AUTH` badge + unverified banner + popup **Setup Auth** alert (never `SAFE`) |
+| Network error / Timeout / `409` / `413` / `422` / `429` / `5xx` | `UNAVAILABLE` | `unverified` (`UNAVAILABLE`) | Orange `ERR` badge + unverified warning banner; zero automatic retries (never `SAFE`) |
+| Non-JSON or malformed `IntegrationScanResponse` | `INVALID_RESPONSE` | `unverified` (`INVALID RESPONSE`) | Orange `ERR` badge + unverified warning banner; rejects fabricated scores (never `SAFE`) |
+
+## Secure Local Session Authentication (Stage A Team Integration)
+
+No secret bearer token is ever hardcoded in source code, `manifest.json`, `config.js`, build archives, `chrome.storage.local`, URLs, logs, or UI readbacks:
+
+1. Start the FastAPI backend on `http://127.0.0.1:8000` (see `backend/.env.example`) with integration gateway enabled:
+   - `INTEGRATION_GATEWAY_ENABLED=True`
+   - `INTEGRATION_REQUIRE_EXTENSION_ORIGIN=True`
+   - `INTEGRATION_ALLOWED_EXTENSION_IDS=<32-char Chrome Extension ID>`
+   - `INTEGRATION_BROWSER_EXTENSION_CLIENT_ID=phishlens-chrome-extension`
+   - `INTEGRATION_BROWSER_EXTENSION_TOKEN=<your-ephemeral-dev-token>`
+2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `PhishLens-AI/extension`.
+3. Open the PhishLens popup → **Gateway** tab:
+   - Click **Copy ID** next to **EXTENSION ID** and add that exact 32-character `[a-p]` ID to backend `INTEGRATION_ALLOWED_EXTENSION_IDS`.
+   - Confirm **GATEWAY BASE URL** (`http://127.0.0.1:8000` by default from `config.js` or `https://...` in staging/prod) and **CLIENT IDENTIFIER** (`phishlens-chrome-extension`).
+   - Paste your dev token into **SESSION BEARER TOKEN (WRITE-ONLY)** and click **Save & Rescan**.
+4. Token storage guarantees:
+   - Stored exclusively in `chrome.storage.session` with `setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" })` plus Service Worker memory only.
+   - Immediately wiped from the popup password `<input>` upon submission and never returned to popup scripts or content scripts.
+   - Revoked automatically when the browser session closes or when you click **Clear Token** in the **Gateway** tab. To rotate tokens, issue a new backend token, click **Clear Token**, paste the replacement token, and click **Save & Rescan**.
+
+## Manual Chrome Origin & Fail-Closed Verification Checklist
+
+Automated Node and pytest suites verify schemas, fail-closed mappers, and mock transports without launching a live Chromium binary. Execute these manual checks in Google Chrome after loading unpacked:
+
+1. **Load Unpacked Extension**: Open `chrome://extensions`, enable **Developer mode**, load `PhishLens-AI/extension`, and confirm **0 Errors**.
+2. **Obtain Real Extension ID**: Open the popup **Gateway** tab (or copy the 32-character ID on `chrome://extensions`) and click **Copy ID**.
+3. **Provision Local Backend Allowlist & Token**: Set `INTEGRATION_ALLOWED_EXTENSION_IDS=<copied-id>`, `INTEGRATION_BROWSER_EXTENSION_CLIENT_ID=phishlens-chrome-extension`, and `INTEGRATION_BROWSER_EXTENSION_TOKEN=<ephemeral-dev-token>` in the local backend runtime environment (never committed) and start Uvicorn on `127.0.0.1:8000`.
+4. **Enter Token via Trusted Extension UI**: Click **Test Health** (verifies 4.5s health probe shows `HEALTH: OK`), paste the token into **SESSION BEARER TOKEN**, click **Save & Rescan**, and confirm the password input clears immediately and **SESSION ACTIVE** appears.
+5. **Confirm Service Worker `Origin` Header**: Open `chrome://extensions` → **Inspect service worker** → **Network** tab, navigate to a normal `https://` tab, and verify `POST /api/v1/integrations/scans` includes `Origin: chrome-extension://<copied-id>`, `X-PhishLens-Client-Id: phishlens-chrome-extension`, and `Authorization: Bearer ...` (without logging tokens to Console).
+6. **Perform Real Local Backend Scan**: Confirm **Live Shield** displays `SCAN #<id>` in the **Gateway** tab and updates the gauge/verdict strictly from the Policy Guard decision (`ALLOW` / `WARN` / `BLOCK`) with up to 25s scan request allowance.
+7. **Submit Feedback**: Click **Confirm Scam** or **False Alarm** on the popup and verify `POST /api/v1/integrations/feedback` returns HTTP `201` with `scan_id` linked.
+8. **Test Missing / Invalid Credentials**:
+   - Click **Clear Token** → verify active tab shows `AUTH REQUIRED` / `AUTH` badge (`unverified`, score `--`, never `SAFE` or `0`).
+   - Enter an invalid token → verify HTTP `401` fails closed to `AUTHENTICATION_REQUIRED` / `AUTH` badge.
+   - Remove the Extension ID from backend `INTEGRATION_ALLOWED_EXTENSION_IDS` → verify HTTP `403` fails closed to `AUTH` / `AUTHENTICATION_REQUIRED`.
+9. **Stop Backend & Verify `UNAVAILABLE`**: Stop the FastAPI server and click **Rescan** → verify the popup shows `UNAVAILABLE` / `--` and the page banner shows `PHISHLENS UNVERIFIED · BACKEND UNAVAILABLE` (never falling back to `SAFE` or `0/100`).
+
+## Prerequisites & Automated Verification
+
+- **Node.js** `v20+` (zero external `npm install` needed inside `extension/`)
 - **Google Chrome** or **Microsoft Edge** (Chromium `116+`)
 
-## Quick Start & Testing
+```bash
+# Run extension unit & gateway integration tests
+node --test extension/tests/config-and-manifest.test.mjs extension/tests/heuristics-and-analyzer.test.mjs extension/tests/qr-and-dom.test.mjs extension/tests/gateway-integration.test.mjs
 
-### 1. Start Local Mock Servers
-
-From the repository root (`PhishLens-AI`) in PowerShell:
-
-```powershell
-node extension/mocks/start-mocks.mjs
+# Build clean MV3 release package (contains zero tokens)
+python3 extension/scripts/package_extension.py
 ```
 
-This starts:
-- **Mock ML Server**: `http://127.0.0.1:8001/predict` (prints incoming `POST` payloads)
-- **Mock Backend & Test Fixture Server**: `http://127.0.0.1:8000/api/feedback` (records feedback to [feedback-log.json](mocks/feedback-log.json) and serves all local test pages at `http://127.0.0.1:8000/`)
-
-### 2. Load Unpacked in Chrome
-
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select `PhishLens-AI/extension`.
-3. Confirm **0 Errors** appear on the PhishLens AI card.
-
-### 3. Verify Every Feature
-
-1. **Full Extraction & Warning Interstitial (`test-phishing.html`)**:
-   - Visit `http://127.0.0.1:8000/test-phishing.html`.
-   - Observe the full-screen Shadow DOM **Warning & Defense Interface** (`HIGH` risk), disabled password/credit-card/submit controls, and **Go Back to Safety** vs. checkbox-gated **Proceed Anyway (Unsafe)** (`chrome.storage.session` bypass + `user_action: "override"`).
-   - Open the popup to expand **DOM & URL Signal Flags** (hidden iframe, obfuscated script, mismatched link) and **Extracted Forms** (`POST`, cross-origin action, `email`, `password`, `credit-card`, `tel`).
-2. **Legacy Scam Fixture (`test-scam.html`) & Caution Banner (`test-suspicious.html`)**:
-   - Visit `http://127.0.0.1:8000/test-scam.html` (`HIGH` shield) and `http://127.0.0.1:8000/test-suspicious.html` (non-blocking top-right `MEDIUM` Shadow DOM caution banner).
-3. **Protection Toggle & Feedback Buttons**:
-   - Flip the header **ON/OFF** switch in the popup to pause/resume active protection on the current tab.
-   - Click **Confirm Scam** (`confirm_scam`) or **False Alarm** (`false_alarm`) and verify [feedback-log.json](mocks/feedback-log.json) appends each entry.
-4. **QR Code Scanner (`Scan QR` Tab + Right-Click + Screen Capture)**:
-   - Visit `http://127.0.0.1:8000/test-qr.html` or `http://127.0.0.1:8000/test-phishing.html`.
-   - Open the popup **Scan QR** tab and click **Capture Visible Tab QR** (`chrome.tabs.captureVisibleTab`), **Scan Page Images**, or drag/drop/paste any QR image (`jsQR` offline decode + `analyzeThreat` check).
-   - Or right-click any QR image → **Scan QR with PhishLens** → view instant alert with decoded payload and threat verdict.
-5. **Clean Sites (`google.com`, `github.com`)**:
-   - Zero extension DOM mutations and zero CSP/Trusted-Types console errors appear.
-
-## Switching to Production URLs
-
-Only [config.js](config.js) requires URL changes for production deployment:
-
-```js
-ML_API_URL: "https://your-ml-domain.example/predict",
-BACKEND_API_URL: "https://your-backend-domain.example/api/feedback",
-```
-
-## Automated Tests & Release Packaging
-
-```powershell
-node --test extension/tests/*.test.mjs
-python extension/scripts/package_extension.py
-```
+<!-- What we have coded so far: Updated extension README.md with Central Gateway architecture, fail-closed states, Stage A write-only session authentication, token rotation/revocation, and manual Chrome Origin verification steps. -->

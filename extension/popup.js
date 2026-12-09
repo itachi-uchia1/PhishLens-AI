@@ -10,7 +10,8 @@
  * - `PHISHLENS_CAPTURE_VISIBLE_TAB_QR`: Captures visible active tab screenshot and decodes/analyzes any QR code.
  * - `PHISHLENS_SCAN_QR_DATA_URL`: Decodes uploaded, dropped, or pasted QR image and analyzes URL payloads.
  * - `PHISHLENS_SCAN_PAGE_QRS`: Sweeps embedded page `<img>` and `<canvas>` elements for QR codes.
- * - `PHISHLENS_SUBMIT_FEEDBACK`: Sends `confirm_scam` or `false_alarm` to CONFIG.BACKEND_API_URL.
+ * - `PHISHLENS_SUBMIT_FEEDBACK`: Sends `confirm_scam` or `false_alarm` to the Central Integration Gateway feedback API.
+ * - `PHISHLENS_GET_GATEWAY_CONFIG` / `PHISHLENS_SET_GATEWAY_CONFIG` / `PHISHLENS_CLEAR_GATEWAY_TOKEN` / `PHISHLENS_TEST_GATEWAY_CONNECTION`: Manages write-only session credentials.
  */
 
 import { clampScore, computeThreatVectorBreakdown } from "./lib/analyzer.js";
@@ -32,11 +33,14 @@ const elements = {
   tabBtnShield: document.getElementById("tab-btn-shield"),
   tabBtnQr: document.getElementById("tab-btn-qr"),
   tabBtnDefense: document.getElementById("tab-btn-defense"),
+  tabBtnGateway: document.getElementById("tab-btn-gateway"),
   tabQrCount: document.getElementById("tab-qr-count"),
   tabDefenseBadge: document.getElementById("tab-defense-badge"),
+  tabGatewayBadge: document.getElementById("tab-gateway-badge"),
   panelShield: document.getElementById("panel-shield"),
   panelQr: document.getElementById("panel-qr"),
   panelDefense: document.getElementById("panel-defense"),
+  panelGateway: document.getElementById("panel-gateway"),
 
   targetProto: document.getElementById("target-proto"),
   targetDomain: document.getElementById("target-domain"),
@@ -47,6 +51,10 @@ const elements = {
   riskScore: document.getElementById("risk-score"),
   verdictPill: document.getElementById("verdict-pill"),
   verdictSummary: document.getElementById("verdict-summary"),
+  gatewayAuthAlert: document.getElementById("gateway-auth-alert"),
+  gatewayAuthTitle: document.getElementById("gateway-auth-title"),
+  gatewayAuthDetail: document.getElementById("gateway-auth-detail"),
+  btnOpenGatewayTab: document.getElementById("btn-open-gateway-tab"),
 
   vecUrlVal: document.getElementById("vec-url-val"),
   vecUrlFill: document.getElementById("vec-url-fill"),
@@ -105,6 +113,19 @@ const elements = {
   defQueryChips: document.getElementById("def-query-chips"),
   btnExportForensics: document.getElementById("btn-export-forensics"),
   defForensicsNote: document.getElementById("def-forensics-note"),
+
+  gwTokenState: document.getElementById("gw-token-state"),
+  gwExtensionId: document.getElementById("gw-extension-id"),
+  btnCopyExtId: document.getElementById("btn-copy-ext-id"),
+  gwBaseUrl: document.getElementById("gw-base-url"),
+  gwClientId: document.getElementById("gw-client-id"),
+  gwSessionToken: document.getElementById("gw-session-token"),
+  btnGwSave: document.getElementById("btn-gw-save"),
+  btnGwTest: document.getElementById("btn-gw-test"),
+  btnGwClear: document.getElementById("btn-gw-clear"),
+  gwStatusMsg: document.getElementById("gw-status-msg"),
+  gwScanIdBadge: document.getElementById("gw-scan-id-badge"),
+  gwDiagnosticsOutput: document.getElementById("gw-diagnostics-output"),
 };
 
 const popupState = {
@@ -126,6 +147,7 @@ const popupState = {
   animFrameId: null,
   pageQrs: [],
   lastQr: null,
+  gatewayConfig: null,
   autoSweptForTab: false,
 };
 
@@ -139,18 +161,22 @@ function switchTab(mode) {
   const showShield = mode === "shield";
   const showQr = mode === "qr";
   const showDefense = mode === "defense";
+  const showGateway = mode === "gateway";
 
   elements.tabBtnShield.classList.toggle("is-active", showShield);
   elements.tabBtnQr.classList.toggle("is-active", showQr);
   elements.tabBtnDefense.classList.toggle("is-active", showDefense);
+  elements.tabBtnGateway.classList.toggle("is-active", showGateway);
 
   elements.tabBtnShield.setAttribute("aria-selected", String(showShield));
   elements.tabBtnQr.setAttribute("aria-selected", String(showQr));
   elements.tabBtnDefense.setAttribute("aria-selected", String(showDefense));
+  elements.tabBtnGateway.setAttribute("aria-selected", String(showGateway));
 
   elements.panelShield.hidden = !showShield;
   elements.panelQr.hidden = !showQr;
   elements.panelDefense.hidden = !showDefense;
+  elements.panelGateway.hidden = !showGateway;
 
   if (showQr && !popupState.unsupported && popupState.pageQrs.length === 0 && !popupState.autoSweptForTab) {
     popupState.autoSweptForTab = true;
@@ -204,6 +230,16 @@ function animateScoreValue(targetScore) {
 }
 
 function setGaugeScore(score) {
+  if (score === null || score === undefined || !Number.isFinite(Number(score))) {
+    if (popupState.animFrameId !== null) {
+      cancelAnimationFrame(popupState.animFrameId);
+      popupState.animFrameId = null;
+    }
+    elements.gaugeArc.style.strokeDashoffset = `${GAUGE_ARC_LENGTH}`;
+    positionGaugeTip(0);
+    elements.riskScore.textContent = "--";
+    return;
+  }
   const bounded = clampScore(score);
   const offset = GAUGE_ARC_LENGTH * (1 - bounded / 100);
   elements.gaugeArc.style.strokeDashoffset = `${offset}`;
@@ -304,10 +340,29 @@ function renderFlags(assessment, unsupported) {
     elements.flagsCount.textContent = "PAUSED";
     elements.flagsList.appendChild(
       createFlagCard(
-        "clear",
+        "suspicious",
         "OFF",
-        "Active Protection Paused",
-        "Flip the header toggle back ON to resume real-time DOM and URL scanning."
+        "Active Protection Paused — Unverified",
+        "Flip the header toggle back ON to restore Central Policy Guard verification."
+      )
+    );
+    return;
+  }
+
+  if (assessment?.verdict === "unverified") {
+    const backendState = assessment.backend_state || "UNAVAILABLE";
+    elements.flagsCount.textContent = backendState;
+    elements.flagsList.appendChild(
+      createFlagCard(
+        "suspicious",
+        backendState === "AUTHENTICATION_REQUIRED" ? "AUTH" : "FAIL-CLOSED",
+        backendState === "AUTHENTICATION_REQUIRED"
+          ? "Gateway Authentication Required"
+          : backendState === "INVALID_RESPONSE"
+            ? "Invalid Gateway Response"
+            : "Backend Verification Unavailable",
+        assessment.summary ||
+          "Central backend verification failed closed. Page is not marked safe."
       )
     );
     return;
@@ -433,7 +488,7 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
     return;
   }
 
-  const verdict = assessment?.verdict || "safe";
+  const verdict = assessment?.verdict || "unverified";
   const flags = Array.isArray(assessment?.flags) ? assessment.flags : [];
   const strictLock = popupState.defenseMode === "strict" && verdict === "suspicious";
   const hasFormLock = verdict === "critical" || Boolean(popupState.defenseStats.manual_lock) || strictLock;
@@ -447,8 +502,13 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
     ].includes(f.id)
   );
 
-  elements.chipOrigin.textContent = hasOriginWarn ? "FLAGGED" : "VERIFIED";
-  elements.chipOrigin.setAttribute("data-tone", hasOriginWarn ? "crit" : "safe");
+  if (verdict === "unverified") {
+    elements.chipOrigin.textContent = "UNVERIFIED";
+    elements.chipOrigin.setAttribute("data-tone", "warn");
+  } else {
+    elements.chipOrigin.textContent = hasOriginWarn ? "FLAGGED" : "VERIFIED";
+    elements.chipOrigin.setAttribute("data-tone", hasOriginWarn ? "crit" : "safe");
+  }
 
   const formCount = Array.isArray(assessment?.forms_extracted)
     ? assessment.forms_extracted.length
@@ -460,7 +520,7 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
       : "CLEAR";
   elements.chipForms.setAttribute(
     "data-tone",
-    hasFormLock ? "crit" : verdict === "suspicious" ? "warn" : "safe"
+    hasFormLock ? "crit" : verdict === "suspicious" || verdict === "unverified" ? "warn" : "safe"
   );
 
   const qrTotal = Math.max(pageQrs.length, Number(assessment?.detected_qr_count) || 0);
@@ -475,7 +535,7 @@ function renderMiniTelemetry(assessment, pageQrs, unsupported) {
 }
 
 function renderQuickDefenseStrip(assessment) {
-  const verdict = assessment?.verdict || "safe";
+  const verdict = assessment?.verdict || "unverified";
   const totalBlocked = Number(popupState.defenseStats?.total_blocked) || 0;
   const manualLocked = Boolean(popupState.defenseStats?.manual_lock);
 
@@ -537,11 +597,13 @@ function renderDefensePanel(assessment) {
   elements.btnModeBalanced.classList.toggle("is-active", isBalanced);
   elements.btnModeStrict.classList.toggle("is-active", !isBalanced);
 
-  const verdict = assessment?.verdict || "safe";
+  const verdict = assessment?.verdict || "unverified";
   if (!popupState.protectionEnabled) {
     elements.defShieldState.textContent = "PAUSED";
   } else if (popupState.bypassed) {
     elements.defShieldState.textContent = "BYPASSED";
+  } else if (verdict === "unverified") {
+    elements.defShieldState.textContent = "UNVERIFIED";
   } else if (verdict === "critical") {
     elements.defShieldState.textContent = "ACTIVE LOCK";
   } else if (stats.manual_lock) {
@@ -611,20 +673,33 @@ function renderDefensePanel(assessment) {
   }
 }
 
-function formatVerdictBadgeLabel(verdict) {
+function formatVerdictBadgeLabel(verdict, assessment = null) {
   if (verdict === "critical") {
     return "DANGEROUS · HIGH";
   }
   if (verdict === "suspicious") {
     return "SUSPICIOUS · MEDIUM";
   }
+  if (verdict === "unverified") {
+    const state = assessment?.backend_state;
+    if (state === "AUTHENTICATION_REQUIRED") {
+      return "AUTH REQUIRED";
+    }
+    if (state === "INVALID_RESPONSE") {
+      return "INVALID RESPONSE";
+    }
+    return "UNAVAILABLE";
+  }
   return "SAFE · LOW";
 }
 
 function formatQrBadgeText(record) {
   if ((record.is_url || record.dangerous_scheme) && record.verdict) {
+    if (record.verdict === "unverified") {
+      return record.backend_state === "AUTHENTICATION_REQUIRED" ? "AUTH REQ" : "UNVERIFIED";
+    }
     const lvl = record.risk_level || (record.verdict === "critical" ? "HIGH" : record.verdict === "suspicious" ? "MEDIUM" : "LOW");
-    return `${lvl} · ${record.risk_score ?? 0}`;
+    return `${lvl} · ${record.risk_score ?? "--"}`;
   }
   return "PLAIN TEXT";
 }
@@ -738,6 +813,31 @@ function renderPageQrsList(records) {
   }
 }
 
+function renderGatewayConfigState(gatewayConfig, assessment) {
+  if (!gatewayConfig) {
+    return;
+  }
+  popupState.gatewayConfig = gatewayConfig;
+  const hasToken = Boolean(gatewayConfig.hasToken);
+  elements.tabGatewayBadge.hidden = hasToken;
+  elements.gwTokenState.textContent = hasToken ? "SESSION ACTIVE" : "NO TOKEN";
+  elements.gwExtensionId.textContent =
+    gatewayConfig.extensionId || chrome?.runtime?.id || "Unavailable outside Chrome";
+  if (document.activeElement !== elements.gwBaseUrl && !elements.gwBaseUrl.value.trim()) {
+    elements.gwBaseUrl.value = gatewayConfig.baseUrl || "";
+  }
+  if (document.activeElement !== elements.gwClientId && !elements.gwClientId.value.trim()) {
+    elements.gwClientId.value = gatewayConfig.clientId || "";
+  }
+  if (assessment?.scan_id) {
+    elements.gwScanIdBadge.textContent = `SCAN #${assessment.scan_id}`;
+  } else if (assessment?.backend_state) {
+    elements.gwScanIdBadge.textContent = assessment.backend_state;
+  } else {
+    elements.gwScanIdBadge.textContent = "NO SCAN";
+  }
+}
+
 function renderTelemetryState(response) {
   popupState.tabId = response?.tabId ?? null;
   popupState.assessment = response?.assessment ?? null;
@@ -757,30 +857,60 @@ function renderTelemetryState(response) {
   elements.protectionLabel.textContent = popupState.protectionEnabled ? "ON" : "OFF";
 
   const assessment = popupState.assessment;
-  const verdict = assessment?.verdict || "safe";
+  const isUnsupported = popupState.unsupported;
+  const verdict = isUnsupported ? "safe" : assessment?.verdict || "unverified";
   document.body.setAttribute("data-verdict", verdict);
 
   const mlStatus = assessment?.ml_status || "idle";
   elements.mlStatusPill.setAttribute("data-state", mlStatus);
-  elements.mlStatusText.textContent = !popupState.protectionEnabled
-    ? "PAUSED"
-    : mlStatus === "online"
-      ? "ML ONLINE"
-      : mlStatus === "offline"
-        ? "LOCAL GUARD"
-        : "STANDBY";
+  if (!popupState.protectionEnabled) {
+    elements.mlStatusText.textContent = "PAUSED";
+  } else if (isUnsupported) {
+    elements.mlStatusText.textContent = "STANDBY";
+  } else if (verdict === "unverified") {
+    elements.mlStatusText.textContent =
+      assessment?.backend_state === "AUTHENTICATION_REQUIRED"
+        ? "AUTH NEEDED"
+        : assessment?.backend_state === "INVALID_RESPONSE"
+          ? "BAD RESPONSE"
+          : "UNAVAILABLE";
+  } else if (mlStatus === "online") {
+    elements.mlStatusText.textContent = "GATEWAY · ML";
+  } else {
+    elements.mlStatusText.textContent = "GATEWAY";
+  }
 
   renderProtocolPill(assessment?.url);
   elements.targetDomain.textContent = assessment?.domain || "unknown";
   elements.targetUrl.textContent = assessment?.url || "No active web URL";
   elements.targetUrl.title = assessment?.url || "";
 
-  setGaugeScore(assessment?.risk_score ?? 0);
+  setGaugeScore(isUnsupported ? null : assessment?.risk_score ?? null);
   elements.verdictPill.textContent = assessment?.protection_paused
     ? "PAUSED"
-    : formatVerdictBadgeLabel(verdict);
+    : isUnsupported
+      ? "SYSTEM TAB"
+      : formatVerdictBadgeLabel(verdict, assessment);
   elements.verdictSummary.textContent =
-    assessment?.summary || "No phishing signals detected on this page.";
+    assessment?.summary || "Waiting for Central Policy Guard verification.";
+
+  const showGatewayAlert = !isUnsupported && verdict === "unverified";
+  elements.gatewayAuthAlert.hidden = !showGatewayAlert;
+  if (showGatewayAlert) {
+    const bState = assessment?.backend_state || "UNAVAILABLE";
+    elements.gatewayAuthTitle.textContent =
+      bState === "AUTHENTICATION_REQUIRED"
+        ? "Gateway Authentication Required"
+        : bState === "INVALID_RESPONSE"
+          ? "Invalid Gateway Response"
+          : "Central Backend Unavailable";
+    elements.gatewayAuthDetail.textContent =
+      bState === "AUTHENTICATION_REQUIRED"
+        ? "Configure a valid session bearer token in Gateway settings to resume scans."
+        : assessment?.summary || "Verification failed closed. Page was not marked safe.";
+  }
+
+  renderGatewayConfigState(response?.gatewayConfig, assessment);
 
   const pageQrs = Array.isArray(response?.pageQrs) ? response.pageQrs : [];
   renderVectorBars(assessment);
@@ -924,9 +1054,14 @@ async function handleFeedbackClick(userAction, buttonEl) {
     });
 
     if (result?.ok) {
-      const total = result.response?.total_entries;
+      const total = result.data?.total_entries ?? result.response?.total_entries;
       const suffix = Number.isInteger(total) ? ` (entry #${total})` : "";
-      setFeedbackStatus(`Logged "${userAction}"${suffix}.`, "ok");
+      setFeedbackStatus(`Logged "${userAction}" via gateway${suffix}.`, "ok");
+    } else if (result?.authRequired) {
+      setFeedbackStatus(
+        "Gateway authentication required. Configure your session token in the Gateway tab.",
+        "error"
+      );
     } else {
       setFeedbackStatus(
         `Backend error: ${result?.error || "Could not record feedback."}`,
@@ -1060,7 +1195,94 @@ elements.toggleProtection.addEventListener("change", () => {
 
 elements.tabBtnShield.addEventListener("click", () => switchTab("shield"));
 elements.tabBtnQr.addEventListener("click", () => switchTab("qr"));
+async function saveGatewayConfigFromUi() {
+  elements.btnGwSave.disabled = true;
+  elements.gwStatusMsg.textContent = "Saving gateway configuration...";
+  elements.gwStatusMsg.setAttribute("data-tone", "neutral");
+  try {
+    const tokenInput = elements.gwSessionToken.value.trim();
+    const res = await chrome.runtime.sendMessage({
+      type: "PHISHLENS_SET_GATEWAY_CONFIG",
+      baseUrl: elements.gwBaseUrl.value.trim(),
+      clientId: elements.gwClientId.value.trim(),
+      token: tokenInput || undefined,
+      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : getExplicitTabId(),
+    });
+    // Wipe raw secret input immediately from popup DOM after dispatching to SW.
+    elements.gwSessionToken.value = "";
+    if (!res?.ok) {
+      elements.gwStatusMsg.textContent = res?.error || "Failed to save gateway config.";
+      elements.gwStatusMsg.setAttribute("data-tone", "error");
+      return;
+    }
+    elements.gwStatusMsg.textContent = "Saved session configuration securely. Re-scanned active tab.";
+    elements.gwStatusMsg.setAttribute("data-tone", "ok");
+    await loadPopupTelemetry(false);
+  } catch (err) {
+    elements.gwSessionToken.value = "";
+    elements.gwStatusMsg.textContent =
+      err instanceof Error ? err.message : "Failed to save gateway configuration.";
+    elements.gwStatusMsg.setAttribute("data-tone", "error");
+  } finally {
+    elements.btnGwSave.disabled = false;
+  }
+}
+
+async function clearGatewayTokenFromUi() {
+  elements.btnGwClear.disabled = true;
+  elements.gwSessionToken.value = "";
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "PHISHLENS_CLEAR_GATEWAY_TOKEN",
+      tabId: Number.isInteger(popupState.tabId) ? popupState.tabId : getExplicitTabId(),
+    });
+    if (res?.ok) {
+      elements.gwStatusMsg.textContent = "Cleared active session token from session storage.";
+      elements.gwStatusMsg.setAttribute("data-tone", "neutral");
+      await loadPopupTelemetry(false);
+    } else {
+      elements.gwStatusMsg.textContent = res?.error || "Failed to clear token.";
+      elements.gwStatusMsg.setAttribute("data-tone", "error");
+    }
+  } finally {
+    elements.btnGwClear.disabled = false;
+  }
+}
+
+async function testGatewayConnectionFromUi() {
+  elements.btnGwTest.disabled = true;
+  elements.gwDiagnosticsOutput.textContent = "Probing gateway health and capabilities...";
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "PHISHLENS_TEST_GATEWAY_CONNECTION",
+      baseUrl: elements.gwBaseUrl.value.trim(),
+    });
+    if (!res?.ok) {
+      elements.gwDiagnosticsOutput.textContent = `Probe failed: ${res?.error || "Unavailable"}`;
+      return;
+    }
+    const status = res.health?.status || "unknown";
+    const dbReady = res.health?.database_ready ? "DB Ready" : "DB Not Ready";
+    const mlState = res.health?.ml_inference || res.capabilities?.ml_status || "unknown";
+    elements.gwDiagnosticsOutput.textContent =
+      `Health: ${status.toUpperCase()} · ${dbReady} · ML: ${String(mlState).toUpperCase()}`;
+  } catch (err) {
+    elements.gwDiagnosticsOutput.textContent =
+      `Probe error: ${err instanceof Error ? err.message : "Failed"}`;
+  } finally {
+    elements.btnGwTest.disabled = false;
+  }
+}
+
 elements.tabBtnDefense.addEventListener("click", () => switchTab("defense"));
+elements.tabBtnGateway.addEventListener("click", () => switchTab("gateway"));
+elements.btnOpenGatewayTab.addEventListener("click", () => switchTab("gateway"));
+elements.btnCopyExtId.addEventListener("click", () => {
+  void copyTextWithButtonFeedback(elements.gwExtensionId.textContent, elements.btnCopyExtId);
+});
+elements.btnGwSave.addEventListener("click", () => void saveGatewayConfigFromUi());
+elements.btnGwTest.addEventListener("click", () => void testGatewayConnectionFromUi());
+elements.btnGwClear.addEventListener("click", () => void clearGatewayTokenFromUi());
 elements.chipQrBtn.addEventListener("click", () => switchTab("qr"));
 elements.btnOpenDefenseTab.addEventListener("click", () => switchTab("defense"));
 
@@ -1099,8 +1321,10 @@ elements.btnExportForensics.addEventListener("click", () => {
   const snapshot = {
     url: popupState.assessment?.url || "",
     domain: popupState.assessment?.domain || "",
-    verdict: popupState.assessment?.verdict || "safe",
-    risk_score: popupState.assessment?.risk_score ?? 0,
+    scan_id: popupState.assessment?.scan_id ?? null,
+    backend_state: popupState.assessment?.backend_state || null,
+    verdict: popupState.assessment?.verdict || "unverified",
+    risk_score: popupState.assessment?.risk_score ?? null,
     defense_mode: popupState.defenseMode,
     defense_stats: popupState.defenseStats,
     vector_breakdown: popupState.assessment?.vector_breakdown || {},
@@ -1190,4 +1414,4 @@ elements.btnScanPageQrs.addEventListener("click", () => {
 
 void loadPopupTelemetry(false);
 
-// What we have coded so far: Upgraded Cyber-HUD popup.js supporting Live Shield, Scan QR (UPI forensics + screen capture), and Active Defense posture/telemetry/manual-lock console.
+// What we have coded so far: Upgraded Cyber-HUD popup.js supporting Live Shield, Scan QR, Active Defense, and Gateway Session Auth without persisting or exposing raw bearer tokens.

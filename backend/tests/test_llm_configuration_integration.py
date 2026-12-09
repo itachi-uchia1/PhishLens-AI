@@ -26,11 +26,12 @@ from app.schemas.llm import (
     LLMTrustBoundaryContext,
     SanitizedUntrustedPayload,
 )
+from app.schemas.policy import PolicyDecision, PolicyEvaluationInput
 from app.schemas.sanitization import SanitizationStatus, SanitizerInputType
 from app.services.llm_analyzer import LLMAnalyzerService
 from app.services.nvidia_nim_client import NvidiaNimClient
 from app.services.openrouter_client import OpenRouterClient
-from app.services.policy_guard import evaluate_policy_placeholder
+from app.services.policy_guard import evaluate_policy
 from app.services.sanitizer import InputSanitizationService
 
 _SYNTHETIC_NIM_KEY = "nvapi-cfg-int-synthetic-only-0001"
@@ -337,10 +338,18 @@ async def test_config_integration_security_provenance_and_advisory_contract_pres
             assert forged_res.advisory_only is True
             assert forged_res.can_authorize_safe is False
 
-            # Still only the 1 legitimate mock call occurred; PolicyGuard remains independent.
+            # Still only the 1 legitimate mock call occurred; PolicyGuard independently evaluates.
             assert len(captured_payloads) == 1
-            with pytest.raises(NotImplementedError):
-                await evaluate_policy_placeholder()
+            verdict = evaluate_policy(
+                PolicyEvaluationInput(
+                    submitted_target="https://news.example.test/",
+                    target_type=SanitizerInputType.HTML,
+                    sanitization_result=valid_sanitized,
+                    llm_result=ok_result,
+                ),
+                settings=app.state.settings,
+            )
+            assert verdict.final_decision == PolicyDecision.WARN
     finally:
         await mock_http.aclose()
 

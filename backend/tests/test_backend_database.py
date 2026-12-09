@@ -90,6 +90,7 @@ async def test_app_lifespan_initializes_tables_readiness_and_disposes_engine(
         assert table_names == [
             "audit_logs",
             "feedback",
+            "integration_idempotency",
             "scan_details",
             "scans",
             "system_events",
@@ -104,7 +105,7 @@ async def test_app_lifespan_initializes_tables_readiness_and_disposes_engine(
         ready_res = live_client.get("/ready")
         assert ready_res.status_code == 200
         ready_body = ready_res.json()
-        assert ready_body["status"] == "scaffold_ready"
+        assert ready_body["status"] == "ready"
         assert ready_body["database_initialized"] is True
         assert ready_body["subsystems"]["database"] == "ready"
 

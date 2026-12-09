@@ -278,8 +278,18 @@ test("analyzeThreat and DOM signal scoring return structured LOW/MEDIUM/HIGH ver
     title: "Google",
     features: {},
   });
-  assert.equal(threatRes.risk_level, "LOW");
-  assert.equal(threatRes.verdict, "safe");
+  assert.equal(threatRes.ok, false);
+  assert.equal(threatRes.verdict, "unverified");
+  assert.equal(threatRes.risk_level, "UNKNOWN");
+  assert.equal(threatRes.risk_score, null);
+  assert.equal(threatRes.backend_state, "AUTHENTICATION_REQUIRED");
+
+  const unverifiedQr = buildQrScanRecord("https://example.org/promo", null, {
+    sourceLabel: "test",
+  });
+  assert.equal(unverifiedQr.verdict, "unverified");
+  assert.equal(unverifiedQr.risk_level, "UNKNOWN");
+  assert.equal(unverifiedQr.risk_score, null);
 });
 
 function upiQrRecordHelper() {

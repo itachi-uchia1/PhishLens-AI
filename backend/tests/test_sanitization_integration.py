@@ -148,13 +148,18 @@ async def test_application_lifecycle_and_database_disposal(tmp_path: Path) -> No
         ready_res = live_client.get("/ready")
         assert ready_res.status_code == 200
         ready_body = ready_res.json()
-        assert ready_body["status"] == "scaffold_ready"
+        assert ready_body["status"] == "ready"
         assert ready_body["database_initialized"] is True
         assert ready_body["subsystems"]["database"] == "ready"
 
-        # Production /api/v1/analyze remains untouched placeholder.
-        prod_res = live_client.post("/api/v1/analyze", json={"url": "https://example.test/"})
-        assert prod_res.status_code == 501
+        # Production /api/v1/analyze executes conservatively (WARN/incomplete without full TI+ML).
+        prod_res = live_client.post(
+            "/api/v1/analyze",
+            json={"input_type": "url", "content": "https://example.test/"},
+        )
+        assert prod_res.status_code == 200
+        assert prod_res.json()["final_decision"] == "WARN"
+        assert prod_res.json()["incomplete_analysis"] is True
 
     assert app.state.http_ready is False
     assert app.state.database_initialized is False

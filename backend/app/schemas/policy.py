@@ -49,6 +49,7 @@ class PolicyReasonCode(StrEnum):
     SAFE_BROWSING_DISABLED = "safe_browsing_disabled"
     SANITIZER_HIGH_SEVERITY_FINDING = "sanitizer_high_severity_finding"
     SANITIZER_SECURITY_FINDING = "sanitizer_security_finding"
+    SANITIZER_WARNINGS_PRESENT = "sanitizer_warnings_present"
     PROMPT_INJECTION_DETECTED = "prompt_injection_detected"
     SENSITIVE_CREDENTIALS_DETECTED = "sensitive_credentials_detected"
     ML_RISK_ABOVE_THRESHOLD = "ml_risk_above_threshold"
@@ -58,6 +59,7 @@ class PolicyReasonCode(StrEnum):
     LLM_HIGH_RISK_SIGNAL = "llm_high_risk_signal"
     LLM_SUSPICIOUS_SIGNAL = "llm_suspicious_signal"
     LLM_UNCERTAIN_SIGNAL = "llm_uncertain_signal"
+    LLM_COMPLETED_WITH_WARNINGS = "llm_completed_with_warnings"
     LLM_LOW_RISK_ADVISORY = "llm_low_risk_advisory"
     LLM_DISABLED_OPTIONAL = "llm_disabled_optional"
     LLM_UNAVAILABLE_OR_FAILED = "llm_unavailable_or_failed"
@@ -81,7 +83,12 @@ class MLPredictionResult(BaseModel):
     as ``None`` and is never coerced to zero risk.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        str_strip_whitespace=True,
+        protected_namespaces=(),
+    )
 
     status: MLPredictionStatus
     risk_probability: float | None = None
@@ -95,7 +102,7 @@ class MLPredictionResult(BaseModel):
         """Ensure risk_probability is None or a finite float in [0.0, 1.0]."""
         if value is None:
             return None
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, int | float):
             raise ValueError("risk_probability must be a finite float between 0.0 and 1.0.")
         fval = float(value)
         if not math.isfinite(fval) or fval < 0.0 or fval > 1.0:
@@ -159,7 +166,7 @@ class MLPredictionResult(BaseModel):
             )
 
         raw_prob = raw_output.get("risk_probability")
-        if isinstance(raw_prob, bool) or not isinstance(raw_prob, (int, float)):
+        if isinstance(raw_prob, bool) or not isinstance(raw_prob, int | float):
             return cls(
                 status=MLPredictionStatus.INVALID,
                 model_version=model_version,
@@ -176,7 +183,7 @@ class MLPredictionResult(BaseModel):
         raw_score_100 = raw_output.get("risk_score_100")
         score_100: int | None = None
         if raw_score_100 is not None:
-            if isinstance(raw_score_100, bool) or not isinstance(raw_score_100, (int, float)):
+            if isinstance(raw_score_100, bool) or not isinstance(raw_score_100, int | float):
                 return cls(
                     status=MLPredictionStatus.INVALID,
                     model_version=model_version,
@@ -203,7 +210,12 @@ class MLPredictionResult(BaseModel):
 class PolicyReason(BaseModel):
     """Deterministic, non-sensitive Policy Guard decision reason."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        str_strip_whitespace=True,
+        protected_namespaces=(),
+    )
 
     code: PolicyReasonCode
     source: Literal["policy_guard", "sanitizer", "threat_intel", "ml", "llm", "trusted_domain"]
@@ -228,7 +240,12 @@ class PolicyEvaluationInput(BaseModel):
 class PolicyDecisionResult(BaseModel):
     """Authoritative deterministic Policy Guard verdict and non-sensitive audit summary."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        str_strip_whitespace=True,
+        protected_namespaces=(),
+    )
 
     final_decision: PolicyDecision
     analysis_status: PolicyAnalysisStatus

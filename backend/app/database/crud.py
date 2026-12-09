@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import and_, desc, or_, select
+from sqlalchemy import and_, desc, func, or_, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.database.models import (
     AuditLog,
     Feedback,
+    IntegrationIdempotency,
     Scan,
     ScanDetail,
     SystemEvent,
@@ -296,6 +300,352 @@ async def create_system_event(
     session.add(event_row)
     await _finalize_write(session, event_row, commit=commit)
     return event_row
+
+
+async def get_scan_detail_by_category(
+    session: AsyncSession,
+    *,
+    scan_id: int,
+    analysis_category: str,
+) -> ScanDetail | None:
+    """Return a single ScanDetail entry matching scan_id and analysis_category."""
+    stmt = (
+        select(ScanDetail)
+        .where(
+            and_(
+                ScanDetail.scan_id == scan_id,
+                ScanDetail.analysis_category == _require_non_empty(
+                    analysis_category,
+                    "analysis_category",
+                ),
+            )
+        )
+        .order_by(desc(ScanDetail.id))
+        .limit(1)
+    )
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+class IdempotencyLeaseLostError(SQLAlchemyError):
+    """Raised when a worker attempts completion after losing reservation ownership."""
+
+
+@dataclass(frozen=True, slots=True)
+class IdempotencyReservationOutcome:
+    """Result of atomic database-enforced idempotency key reservation."""
+
+    outcome: Literal[
+        "acquired",
+        "recovered_failed",
+        "recovered_stale",
+        "replay_completed",
+        "in_progress",
+        "conflict",
+    ]
+    reservation_id: int
+    lease_generation: int
+    lease_token: str | None = None
+    response_snapshot: dict[str, Any] | None = None
+
+
+def _new_lease_token() -> str:
+    """Generate a CSPRNG fencing token per ownership acquisition (never logged)."""
+    return secrets.token_urlsafe(24)
+
+
+async def get_idempotency_reservation(
+    session: AsyncSession,
+    *,
+    client_id: str,
+    scope: Literal["scan", "feedback"],
+    idempotency_key: str,
+) -> IntegrationIdempotency | None:
+    """Indexed lookup for an idempotency reservation by (client_id, scope, key)."""
+    stmt = (
+        select(IntegrationIdempotency)
+        .where(
+            and_(
+                IntegrationIdempotency.client_id == _require_non_empty(client_id, "client_id"),
+                IntegrationIdempotency.scope == _require_non_empty(scope, "scope"),
+                IntegrationIdempotency.idempotency_key
+                == _require_non_empty(idempotency_key, "idempotency_key"),
+            )
+        )
+        .limit(1)
+    )
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def reserve_idempotency_key(
+    session: AsyncSession,
+    *,
+    client_id: str,
+    scope: Literal["scan", "feedback"],
+    idempotency_key: str,
+    payload_sha256: str,
+    processing_ttl_seconds: float = 60.0,
+) -> IdempotencyReservationOutcome:
+    """Atomically reserve an idempotency key with unique CSPRNG lease token and generation.
+
+    Relies strictly on database constraints and conditional UPDATEs rather than process-local
+    locks, never holding a SQLite write transaction open across external HTTP calls.
+    """
+    clean_client = _require_non_empty(client_id, "client_id")
+    clean_scope: Literal["scan", "feedback"] = scope
+    clean_key = _require_non_empty(idempotency_key, "idempotency_key")
+    clean_sha = _require_non_empty(payload_sha256, "payload_sha256")
+    now_ts = utcnow()
+    initial_token = _new_lease_token()
+
+    row = IntegrationIdempotency(
+        client_id=clean_client,
+        scope=clean_scope,
+        idempotency_key=clean_key,
+        payload_sha256=clean_sha,
+        status="processing",
+        lease_token=initial_token,
+        lease_generation=1,
+        created_at=now_ts,
+        updated_at=now_ts,
+    )
+    session.add(row)
+    try:
+        await session.commit()
+        await session.refresh(row)
+        return IdempotencyReservationOutcome(
+            outcome="acquired",
+            reservation_id=int(row.id),
+            lease_generation=1,
+            lease_token=initial_token,
+        )
+    except IntegrityError:
+        await session.rollback()
+
+    existing = await get_idempotency_reservation(
+        session,
+        client_id=clean_client,
+        scope=clean_scope,
+        idempotency_key=clean_key,
+    )
+    if existing is None:
+        raise SQLAlchemyError("Idempotency unique conflict occurred without visible existing row.")
+
+    if existing.payload_sha256 != clean_sha:
+        return IdempotencyReservationOutcome(
+            outcome="conflict",
+            reservation_id=int(existing.id),
+            lease_generation=int(existing.lease_generation),
+            lease_token=None,
+        )
+
+    if existing.status == "completed":
+        return IdempotencyReservationOutcome(
+            outcome="replay_completed",
+            reservation_id=int(existing.id),
+            lease_generation=int(existing.lease_generation),
+            lease_token=None,
+            response_snapshot=existing.response_snapshot,
+        )
+
+    if existing.status == "failed":
+        new_token = _new_lease_token()
+        expected_gen = int(existing.lease_generation)
+        next_gen = expected_gen + 1
+        claim_stmt = (
+            update(IntegrationIdempotency)
+            .where(
+                and_(
+                    IntegrationIdempotency.id == existing.id,
+                    IntegrationIdempotency.client_id == clean_client,
+                    IntegrationIdempotency.scope == clean_scope,
+                    IntegrationIdempotency.idempotency_key == clean_key,
+                    IntegrationIdempotency.payload_sha256 == clean_sha,
+                    IntegrationIdempotency.status == "failed",
+                    IntegrationIdempotency.lease_token == existing.lease_token,
+                    IntegrationIdempotency.lease_generation == expected_gen,
+                )
+            )
+            .values(
+                status="processing",
+                lease_token=new_token,
+                lease_generation=next_gen,
+                updated_at=now_ts,
+            )
+        )
+        claim_res = await session.execute(claim_stmt)
+        await session.commit()
+        if getattr(claim_res, "rowcount", 0) == 1:
+            return IdempotencyReservationOutcome(
+                outcome="recovered_failed",
+                reservation_id=int(existing.id),
+                lease_generation=next_gen,
+                lease_token=new_token,
+            )
+        await session.refresh(existing)
+        if existing.status == "completed":
+            return IdempotencyReservationOutcome(
+                outcome="replay_completed",
+                reservation_id=int(existing.id),
+                lease_generation=int(existing.lease_generation),
+                lease_token=None,
+                response_snapshot=existing.response_snapshot,
+            )
+        return IdempotencyReservationOutcome(
+            outcome="in_progress",
+            reservation_id=int(existing.id),
+            lease_generation=int(existing.lease_generation),
+            lease_token=None,
+        )
+
+    # Status is "processing": evaluate TTL threshold before conditional lease reclamation.
+    age_seconds = (now_ts - existing.updated_at).total_seconds()
+    if age_seconds >= max(0.0, float(processing_ttl_seconds)):
+        reclaim_token = _new_lease_token()
+        expected_gen = int(existing.lease_generation)
+        next_gen = expected_gen + 1
+        stale_stmt = (
+            update(IntegrationIdempotency)
+            .where(
+                and_(
+                    IntegrationIdempotency.id == existing.id,
+                    IntegrationIdempotency.client_id == clean_client,
+                    IntegrationIdempotency.scope == clean_scope,
+                    IntegrationIdempotency.idempotency_key == clean_key,
+                    IntegrationIdempotency.payload_sha256 == clean_sha,
+                    IntegrationIdempotency.status == "processing",
+                    IntegrationIdempotency.lease_token == existing.lease_token,
+                    IntegrationIdempotency.lease_generation == expected_gen,
+                    IntegrationIdempotency.updated_at == existing.updated_at,
+                )
+            )
+            .values(
+                status="processing",
+                lease_token=reclaim_token,
+                lease_generation=next_gen,
+                updated_at=now_ts,
+            )
+        )
+        stale_res = await session.execute(stale_stmt)
+        await session.commit()
+        if getattr(stale_res, "rowcount", 0) == 1:
+            return IdempotencyReservationOutcome(
+                outcome="recovered_stale",
+                reservation_id=int(existing.id),
+                lease_generation=next_gen,
+                lease_token=reclaim_token,
+            )
+        await session.refresh(existing)
+        if existing.status == "completed":
+            return IdempotencyReservationOutcome(
+                outcome="replay_completed",
+                reservation_id=int(existing.id),
+                lease_generation=int(existing.lease_generation),
+                lease_token=None,
+                response_snapshot=existing.response_snapshot,
+            )
+        if existing.payload_sha256 != clean_sha:
+            return IdempotencyReservationOutcome(
+                outcome="conflict",
+                reservation_id=int(existing.id),
+                lease_generation=int(existing.lease_generation),
+                lease_token=None,
+            )
+
+    return IdempotencyReservationOutcome(
+        outcome="in_progress",
+        reservation_id=int(existing.id),
+        lease_generation=int(existing.lease_generation),
+        lease_token=None,
+    )
+
+
+async def complete_idempotency_reservation(
+    session: AsyncSession,
+    *,
+    reservation_id: int,
+    lease_token: str,
+    lease_generation: int,
+    resource_id: int,
+    response_snapshot: dict[str, Any],
+    commit: bool = False,
+) -> None:
+    """Fenced completion: transitions status->completed only if token & generation still match."""
+    clean_token = _require_non_empty(lease_token, "lease_token")
+    stmt = (
+        update(IntegrationIdempotency)
+        .where(
+            and_(
+                IntegrationIdempotency.id == reservation_id,
+                IntegrationIdempotency.status == "processing",
+                IntegrationIdempotency.lease_token == clean_token,
+                IntegrationIdempotency.lease_generation == lease_generation,
+            )
+        )
+        .values(
+            status="completed",
+            resource_id=resource_id,
+            response_snapshot=response_snapshot,
+            updated_at=utcnow(),
+        )
+    )
+    result = await session.execute(stmt)
+    if getattr(result, "rowcount", 0) != 1:
+        raise IdempotencyLeaseLostError(
+            "Idempotency reservation lease ownership lost before completion."
+        )
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
+
+
+async def mark_idempotency_failed(
+    session: AsyncSession,
+    *,
+    reservation_id: int,
+    lease_token: str,
+    lease_generation: int,
+) -> bool:
+    """Fenced failure cleanup: marks failed only if caller owns the active lease."""
+    try:
+        clean_token = _require_non_empty(lease_token, "lease_token")
+        stmt = (
+            update(IntegrationIdempotency)
+            .where(
+                and_(
+                    IntegrationIdempotency.id == reservation_id,
+                    IntegrationIdempotency.status == "processing",
+                    IntegrationIdempotency.lease_token == clean_token,
+                    IntegrationIdempotency.lease_generation == lease_generation,
+                )
+            )
+            .values(status="failed", updated_at=utcnow())
+        )
+        res = await session.execute(stmt)
+        await session.commit()
+        return getattr(res, "rowcount", 0) == 1
+    except SQLAlchemyError:
+        await session.rollback()
+        return False
+
+
+async def get_feedback_by_id(
+    session: AsyncSession,
+    feedback_id: int,
+) -> Feedback | None:
+    """Fetch a Feedback entry by primary key."""
+    stmt = select(Feedback).where(Feedback.id == feedback_id)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def count_feedback_entries(session: AsyncSession) -> int:
+    """Return total count of persisted Feedback entries."""
+    stmt = select(func.count(Feedback.id))
+    result = await session.execute(stmt)
+    return int(result.scalar_one() or 0)
 
 
 # What we have coded so far: Implemented async CRUD helpers including scan details in crud.py.

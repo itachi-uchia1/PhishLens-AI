@@ -165,7 +165,18 @@
     const formsLocked = Boolean(assessment.forms_locked);
     const manualLock = Boolean(assessment.manual_lock);
     const strictMode = assessment.defense_mode === "strict";
-    const score = Math.max(0, Math.min(100, Math.round(Number(assessment.risk_score ?? 40))));
+    const isUnverified =
+      assessment.verdict === "unverified" ||
+      assessment.backend_state === "UNAVAILABLE" ||
+      assessment.backend_state === "AUTHENTICATION_REQUIRED" ||
+      assessment.backend_state === "INVALID_RESPONSE";
+    const hasNumericScore =
+      assessment.risk_score !== null &&
+      assessment.risk_score !== undefined &&
+      Number.isFinite(Number(assessment.risk_score));
+    const score = hasNumericScore
+      ? Math.max(0, Math.min(100, Math.round(Number(assessment.risk_score))))
+      : 100;
 
     const host = document.createElement("div");
     host.id = WARNING_BANNER_ID;
@@ -232,7 +243,13 @@
         height: 100%;
         border-radius: 999px;
         width: ${score}%;
-        background: ${formsLocked ? "linear-gradient(90deg, #F59E0B, #EF4444)" : "linear-gradient(90deg, #FBBF24, #F97316)"};
+        background: ${
+          isUnverified
+            ? "repeating-linear-gradient(45deg, #EA580C, #EA580C 8px, #F97316 8px, #F97316 16px)"
+            : formsLocked
+              ? "linear-gradient(90deg, #F59E0B, #EF4444)"
+              : "linear-gradient(90deg, #FBBF24, #F97316)"
+        };
       }
       .msg {
         margin: 0 0 8px;
@@ -285,7 +302,17 @@
         ? " · STRICT LOCK"
         : " · FORMS LOCKED"
       : "";
-    badge.textContent = `PHISHLENS CAUTION · ${assessment.risk_level || "MEDIUM"} (${score}/100)${lockTag}`;
+    if (isUnverified) {
+      const stateLabel =
+        assessment.backend_state === "AUTHENTICATION_REQUIRED"
+          ? "AUTH REQUIRED"
+          : assessment.backend_state === "INVALID_RESPONSE"
+            ? "INVALID RESPONSE"
+            : "BACKEND UNAVAILABLE";
+      badge.textContent = `PHISHLENS UNVERIFIED · ${stateLabel}${lockTag}`;
+    } else {
+      badge.textContent = `PHISHLENS CAUTION · ${assessment.risk_level || "MEDIUM"} (${score}/100)${lockTag}`;
+    }
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";

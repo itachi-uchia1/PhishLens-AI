@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 _DEFAULT_ENV_FILE = BACKEND_DIR / ".env"
+_CHROME_EXTENSION_ID_RE = re.compile(r"^[a-p]{32}$")
 
 
 class Settings(BaseSettings):
@@ -79,11 +81,33 @@ class Settings(BaseSettings):
     TRUSTED_DOMAINS_CONFIG: tuple[str, ...] = ()
     TRUSTED_UPI_PAYEES_CONFIG: tuple[str, ...] = ()
 
+    # Central integration gateway authentication & isolation defaults (fail-closed when unset).
+    INTEGRATION_API_VERSION: str = "1.0"
+    INTEGRATION_GATEWAY_ENABLED: bool = True
+    INTEGRATION_MAX_REQUEST_BYTES: int = Field(default=600_000, ge=4096, le=2_097_152)
+    INTEGRATION_IDEMPOTENCY_PROCESSING_TTL_SECONDS: float = Field(default=60.0, ge=0.2, le=3600.0)
+    INTEGRATION_REQUIRE_LOOPBACK_FOR_EXTENSION: bool = True
+    INTEGRATION_REQUIRE_EXTENSION_ORIGIN: bool = True
+    INTEGRATION_STRICT_EXTENSION_ALLOWLIST: bool = True
+    INTEGRATION_ALLOWED_EXTENSION_IDS: tuple[str, ...] = ()
+    INTEGRATION_BROWSER_EXTENSION_CLIENT_ID: str = "phishlens-chrome-extension"
+    INTEGRATION_BROWSER_EXTENSION_TOKEN: SecretStr | None = None
+    INTEGRATION_EMAIL_ENGINE_CLIENT_ID: str = "phishlens-email-engine"
+    INTEGRATION_EMAIL_ENGINE_TOKEN: SecretStr | None = None
+    INTEGRATION_ML_ENGINE_CLIENT_ID: str = "phishlens-ml-engine"
+    INTEGRATION_ML_ENGINE_TOKEN: SecretStr | None = None
+    INTEGRATION_FUTURE_CLIENT_ID: str = "phishlens-future-client"
+    INTEGRATION_FUTURE_CLIENT_TOKEN: SecretStr | None = None
+
     @field_validator(
         "NVIDIA_NIM_API_KEY",
         "OPENROUTER_API_KEY",
         "GOOGLE_SAFE_BROWSING_API_KEY",
         "URLHAUS_API_KEY",
+        "INTEGRATION_BROWSER_EXTENSION_TOKEN",
+        "INTEGRATION_EMAIL_ENGINE_TOKEN",
+        "INTEGRATION_ML_ENGINE_TOKEN",
+        "INTEGRATION_FUTURE_CLIENT_TOKEN",
         mode="before",
     )
     @classmethod
@@ -110,6 +134,61 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip().upper()
         return value
+
+    @field_validator("INTEGRATION_ALLOWED_EXTENSION_IDS", mode="before")
+    @classmethod
+    def _parse_allowed_extension_ids(cls, value: object) -> object:
+        """Accept tuple/list or comma-separated string while stripping blanks."""
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                return ()
+            if cleaned.startswith("["):
+                return value
+            return tuple(part.strip() for part in cleaned.split(",") if part.strip())
+        return value
+
+    @field_validator("INTEGRATION_ALLOWED_EXTENSION_IDS", mode="after")
+    @classmethod
+    def _validate_allowed_extension_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """Ensure every configured extension ID strictly uses Chrome's 32-char [a-p] alphabet."""
+        validated: list[str] = []
+        for item in value:
+            cleaned = item.strip()
+            if not _CHROME_EXTENSION_ID_RE.fullmatch(cleaned):
+                raise ValueError(
+                    "Each INTEGRATION_ALLOWED_EXTENSION_IDS entry must be an exact "
+                    "32-character Chrome extension ID using [a-p]."
+                )
+            validated.append(cleaned)
+        return tuple(dict.fromkeys(validated))
+
+    @model_validator(mode="after")
+    def _enforce_production_extension_security(self) -> Settings:
+        """Fail closed at startup if production weakens browser-extension transport rules."""
+        if self.ENVIRONMENT != "production" or not self.INTEGRATION_GATEWAY_ENABLED:
+            return self
+
+        if not self.INTEGRATION_REQUIRE_EXTENSION_ORIGIN:
+            raise ValueError(
+                "INTEGRATION_REQUIRE_EXTENSION_ORIGIN cannot be disabled in production."
+            )
+        if not self.INTEGRATION_STRICT_EXTENSION_ALLOWLIST:
+            raise ValueError(
+                "INTEGRATION_STRICT_EXTENSION_ALLOWLIST cannot be disabled in production."
+            )
+
+        ext_token = (
+            self.INTEGRATION_BROWSER_EXTENSION_TOKEN.get_secret_value().strip()
+            if self.INTEGRATION_BROWSER_EXTENSION_TOKEN is not None
+            else ""
+        )
+        if ext_token and not self.INTEGRATION_ALLOWED_EXTENSION_IDS:
+            raise ValueError(
+                "INTEGRATION_ALLOWED_EXTENSION_IDS must be non-empty when "
+                "browser-extension authentication is enabled in production."
+            )
+        return self
 
     @property
     def resolved_database_url(self) -> str:

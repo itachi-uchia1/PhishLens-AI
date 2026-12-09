@@ -7,24 +7,30 @@
  *     background.js runs `analyzeThreat(payload)` and responds with normalized assessment
  *     AND pushes `PHISHLENS_APPLY_ASSESSMENT` to the tab.
  * - content.js / warning.js -> background.js (`PHISHLENS_SUBMIT_FEEDBACK` with `user_action: "override"`):
- *     Logs bypass in `chrome.storage.session` for that tabId and POSTs to CONFIG.BACKEND_API_URL.
+ *     Logs bypass in `chrome.storage.session` for that tabId and POSTs via Central Gateway feedback API.
  * - warning.js -> background.js (`PHISHLENS_CLOSE_UNSAFE_TAB`):
  *     Navigates back/closes tab when user clicks "Go Back to Safety" on a single-entry tab.
  * - popup.js -> background.js:
- *     `PHISHLENS_GET_POPUP_STATE`        -> returns active tab assessment, bypass state, protection toggle, defense mode/stats, page QRs, last QR.
+ *     `PHISHLENS_GET_POPUP_STATE`        -> returns active tab assessment, bypass state, protection toggle, defense mode/stats, page QRs, last QR, and non-secret gatewayConfig.
+ *     `PHISHLENS_GET_GATEWAY_CONFIG`     -> returns non-secret gateway baseUrl, clientId, hasToken boolean, and extensionId (never raw token).
+ *     `PHISHLENS_SET_GATEWAY_CONFIG`     -> stores non-secret gateway config in local storage and session token strictly in `chrome.storage.session` (`TRUSTED_CONTEXTS`).
+ *     `PHISHLENS_CLEAR_GATEWAY_TOKEN`    -> clears active session token from memory and `chrome.storage.session`.
+ *     `PHISHLENS_TEST_GATEWAY_CONNECTION`-> checks gateway health & capabilities endpoints cleanly without exposing tokens.
+ *     `PHISHLENS_FETCH_SCAN_STATUS`      -> fetches persisted scan verdict by scan_id via Central Gateway.
  *     `PHISHLENS_SET_PROTECTION`         -> persists active protection toggle in chrome.storage.local & updates tabs/badges.
  *     `PHISHLENS_SET_DEFENSE_MODE`       -> persists "balanced" vs "strict" defense posture and re-arms tabs immediately.
  *     `PHISHLENS_SET_MANUAL_LOCK`        -> locks/unlocks sensitive forms on the active tab on demand.
  *     `PHISHLENS_CAPTURE_VISIBLE_TAB_QR` -> captures visible tab screenshot (`captureVisibleTab`), decodes QR, runs `analyzeThreat`.
  *     `PHISHLENS_SCAN_QR_DATA_URL`       -> decodes uploaded/pasted QR image and runs `analyzeThreat`.
  *     `PHISHLENS_SCAN_PAGE_QRS`          -> sweeps active tab `<img>`/`<canvas>` candidates for QR payloads.
- *     `PHISHLENS_SUBMIT_FEEDBACK`        -> records `confirm_scam` or `false_alarm` to CONFIG.BACKEND_API_URL.
+ *     `PHISHLENS_SUBMIT_FEEDBACK`        -> records `confirm_scam` or `false_alarm` via Central Gateway feedback API.
  * - content.js -> background.js (`PHISHLENS_RECORD_DEFENSE_EVENT`):
  *     Records blocked submits, clipboard pastes, and tamper attempts into chrome.storage.session.
  */
 
 import { CONFIG } from "./config.js";
 import {
+  BACKEND_STATES,
   buildQrScanRecord,
   computeThreatVectorBreakdown,
   extractDomain,
@@ -32,11 +38,22 @@ import {
   isAnalyzableUrl,
   isImageDataUrl,
   isValidUserAction,
-  normalizeAssessment,
   normalizeDefenseStats,
   parseUrlSafe,
   RISK_LEVELS,
+  VERDICT_LEVELS,
 } from "./lib/analyzer.js";
+import {
+  buildFailClosedAssessment,
+  createGatewayId,
+  fetchGatewayDiagnostics,
+  fetchGatewayScanById,
+  normalizeClientId,
+  normalizeGatewayBaseUrl,
+  redactSecretMaterial,
+  submitGatewayFeedback,
+  submitGatewayScan,
+} from "./lib/gateway.js";
 import { evaluatePhishingSignals } from "./lib/heuristics.js";
 import { formatQrAlertMessage, inspectQrNavigationTarget } from "./utils/qr-scanner.js";
 
@@ -47,8 +64,10 @@ const SESSION_PAGE_QRS_PREFIX = "phishlens_page_qrs_";
 const SESSION_BYPASS_PREFIX = "phishlens_bypass_";
 const SESSION_DEFENSE_PREFIX = "phishlens_defense_";
 const SESSION_QR_KEY = "phishlens_last_qr";
+const SESSION_GATEWAY_TOKEN_KEY = "phishlens_gateway_session_token";
 const LOCAL_PROTECTION_KEY = "phishlens_protection_enabled";
 const LOCAL_DEFENSE_MODE_KEY = "phishlens_defense_mode";
+const LOCAL_GATEWAY_CONFIG_KEY = "phishlens_gateway_config";
 
 const memoryAssessments = new Map();
 const memoryPageQrs = new Map();
@@ -56,8 +75,135 @@ const memoryBypasses = new Map();
 const memoryDefenseStats = new Map();
 const inFlightScans = new Map();
 const inFlightQrScans = new Map();
+let memoryGatewayConfig = {
+  baseUrl: CONFIG.GATEWAY_BASE_URL,
+  clientId: CONFIG.CLIENT_ID,
+};
+let memoryGatewayToken = "";
 let offscreenCreatePromise = null;
 let offscreenQueue = Promise.resolve();
+
+async function ensureTrustedSessionAccessLevel() {
+  try {
+    if (
+      typeof chrome !== "undefined" &&
+      typeof chrome.storage?.session?.setAccessLevel === "function"
+    ) {
+      await chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+    }
+  } catch {
+    // Non-fatal in test/headless contexts without chrome.storage.session.setAccessLevel.
+  }
+}
+
+void ensureTrustedSessionAccessLevel();
+
+export async function getGatewayRuntimeConfig({ includeToken = false } = {}) {
+  let baseUrl = memoryGatewayConfig.baseUrl || CONFIG.GATEWAY_BASE_URL;
+  let clientId = memoryGatewayConfig.clientId || CONFIG.CLIENT_ID;
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      const localData = await chrome.storage.local.get(LOCAL_GATEWAY_CONFIG_KEY);
+      const saved = localData?.[LOCAL_GATEWAY_CONFIG_KEY];
+      if (saved && typeof saved === "object") {
+        const urlCheck = normalizeGatewayBaseUrl(saved.baseUrl, CONFIG.GATEWAY_BASE_URL);
+        if (urlCheck.valid) {
+          baseUrl = urlCheck.baseUrl;
+        }
+        clientId = normalizeClientId(saved.clientId, CONFIG.CLIENT_ID);
+        memoryGatewayConfig = { baseUrl, clientId };
+      }
+    }
+  } catch {
+    // Use memory/default non-secret config when chrome.storage.local is unavailable.
+  }
+
+  let token = memoryGatewayToken;
+  try {
+    await ensureTrustedSessionAccessLevel();
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      const sess = await chrome.storage.session.get(SESSION_GATEWAY_TOKEN_KEY);
+      if (typeof sess?.[SESSION_GATEWAY_TOKEN_KEY] === "string") {
+        token = sess[SESSION_GATEWAY_TOKEN_KEY].trim();
+        memoryGatewayToken = token;
+      }
+    }
+  } catch {
+    // Keep memory session token fallback only.
+  }
+
+  return {
+    baseUrl,
+    clientId,
+    hasToken: Boolean(token),
+    ...(includeToken ? { token } : {}),
+  };
+}
+
+export async function getGatewayStatusSummary() {
+  const cfg = await getGatewayRuntimeConfig({ includeToken: false });
+  return {
+    baseUrl: cfg.baseUrl,
+    clientId: cfg.clientId,
+    hasToken: cfg.hasToken,
+    extensionId: typeof chrome !== "undefined" && chrome.runtime?.id ? chrome.runtime.id : "",
+    endpoints: CONFIG.ENDPOINTS,
+  };
+}
+
+export async function setGatewaySessionConfig({ baseUrl, clientId, token } = {}) {
+  const current = await getGatewayRuntimeConfig({ includeToken: true });
+  let nextBaseUrl = current.baseUrl;
+  if (baseUrl !== undefined) {
+    const urlCheck = normalizeGatewayBaseUrl(baseUrl, CONFIG.GATEWAY_BASE_URL);
+    if (!urlCheck.valid) {
+      return { ok: false, error: urlCheck.error };
+    }
+    nextBaseUrl = urlCheck.baseUrl;
+  }
+  const nextClientId =
+    clientId !== undefined ? normalizeClientId(clientId, CONFIG.CLIENT_ID) : current.clientId;
+  memoryGatewayConfig = { baseUrl: nextBaseUrl, clientId: nextClientId };
+
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await chrome.storage.local.set({
+        [LOCAL_GATEWAY_CONFIG_KEY]: { baseUrl: nextBaseUrl, clientId: nextClientId },
+      });
+    }
+  } catch {
+    // Non-fatal in unit tests without chrome.storage.local.
+  }
+
+  if (typeof token === "string" && token.trim()) {
+    const cleanToken = token.trim();
+    memoryGatewayToken = cleanToken;
+    try {
+      await ensureTrustedSessionAccessLevel();
+      if (typeof chrome !== "undefined" && chrome.storage?.session) {
+        await chrome.storage.session.set({ [SESSION_GATEWAY_TOKEN_KEY]: cleanToken });
+      }
+    } catch {
+      // Session token stays in service worker memory only; never saved in chrome.storage.local.
+    }
+  }
+
+  const summary = await getGatewayStatusSummary();
+  return { ok: true, config: summary };
+}
+
+export async function clearGatewaySessionToken() {
+  memoryGatewayToken = "";
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      await chrome.storage.session.remove(SESSION_GATEWAY_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+  const summary = await getGatewayStatusSummary();
+  return { ok: true, config: summary };
+}
 
 function createRequestId(prefix = "pl") {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -296,7 +442,13 @@ async function clearTabState(tabId) {
   }
 }
 
-async function updateBadge(tabId, verdict, qrCount = 0, protectionEnabled = true) {
+async function updateBadge(
+  tabId,
+  verdict,
+  qrCount = 0,
+  protectionEnabled = true,
+  backendState = ""
+) {
   if (!Number.isInteger(tabId) || tabId < 0 || typeof chrome === "undefined" || !chrome.action) {
     return;
   }
@@ -310,17 +462,24 @@ async function updateBadge(tabId, verdict, qrCount = 0, protectionEnabled = true
       return;
     }
 
-    if (verdict === "critical") {
+    if (verdict === VERDICT_LEVELS.CRITICAL) {
       await chrome.action.setBadgeText({ tabId, text: "!" });
       await chrome.action.setBadgeBackgroundColor({ tabId, color: "#EF4444" });
       if (chrome.action.setBadgeTextColor) {
         await chrome.action.setBadgeTextColor({ tabId, color: "#FFFFFF" });
       }
-    } else if (verdict === "suspicious") {
+    } else if (verdict === VERDICT_LEVELS.SUSPICIOUS) {
       await chrome.action.setBadgeText({ tabId, text: "?" });
       await chrome.action.setBadgeBackgroundColor({ tabId, color: "#F59E0B" });
       if (chrome.action.setBadgeTextColor) {
         await chrome.action.setBadgeTextColor({ tabId, color: "#0B1221" });
+      }
+    } else if (verdict === VERDICT_LEVELS.UNVERIFIED) {
+      const badgeLabel = backendState === BACKEND_STATES.AUTHENTICATION_REQUIRED ? "AUTH" : "ERR";
+      await chrome.action.setBadgeText({ tabId, text: badgeLabel });
+      await chrome.action.setBadgeBackgroundColor({ tabId, color: "#EA580C" });
+      if (chrome.action.setBadgeTextColor) {
+        await chrome.action.setBadgeTextColor({ tabId, color: "#FFFFFF" });
       }
     } else if (qrCount > 0) {
       await chrome.action.setBadgeText({ tabId, text: "QR" });
@@ -336,60 +495,28 @@ async function updateBadge(tabId, verdict, qrCount = 0, protectionEnabled = true
   }
 }
 
-async function postJsonWithTimeout(url, body, timeoutMs = CONFIG.REQUEST_TIMEOUT_MS) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    const text = await response.text();
-    let parsed = null;
-    if (text) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = { raw: text };
-      }
-    }
-
-    if (!response.ok) {
-      const errMsg =
-        parsed && typeof parsed.error === "string"
-          ? parsed.error
-          : `HTTP ${response.status} from ${url}`;
-      throw new Error(errMsg);
-    }
-
-    return parsed ?? {};
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
- * Modular threat evaluation entrypoint for URLs, DOM signals, extracted forms, and QR payloads.
- * Posts structured telemetry to CONFIG.ML_API_URL and falls back deterministically to local
- * heuristics (`evaluatePhishingSignals`) if the ML endpoint is unreachable.
+ * Authoritative Central PhishLens Gateway evaluation entrypoint.
+ * Routes page/URL/QR telemetry to `CONFIG.ENDPOINTS.SCANS` using
+ * session-scoped credentials (`chrome.storage.session`), passing any local
+ * advisory signals solely as non-authoritative metadata, and fails closed
+ * (`unverified` / `UNAVAILABLE` / `AUTHENTICATION_REQUIRED` / `INVALID_RESPONSE`)
+ * on missing auth, network errors, timeouts, or invalid responses. Never falls
+ * back to `safe`.
  *
  * @param {object} payload
- * @returns {Promise<object>} Normalized assessment with `risk_level` ("LOW"|"MEDIUM"|"HIGH"),
- *   `risk_score` (0..100), `verdict`, `reasons`, and `flags`.
+ * @param {{ fetchImpl?: typeof fetch, baseUrl?: string, clientId?: string, token?: string, timeoutMs?: number }} [options]
+ * @returns {Promise<object>}
  */
-export async function analyzeThreat(payload) {
+export async function analyzeThreat(payload, options = {}) {
   const safePayload = payload && typeof payload === "object" ? payload : {};
-  const targetUrl = typeof safePayload.url === "string" ? safePayload.url : "";
+  const targetUrl = typeof safePayload.url === "string" ? safePayload.url.trim() : "";
   const urlInfo = parseUrlSafe(targetUrl);
 
-  const mlRequestPayload = {
-    request_id: safePayload.request_id || createRequestId(safePayload.scan_type === "qr_code" ? "qr" : "scan"),
+  const requestSignals = {
+    request_id:
+      safePayload.request_id ||
+      createGatewayId(safePayload.scan_type === "qr_code" ? "qr" : "scan"),
     timestamp: safePayload.timestamp || new Date().toISOString(),
     scan_type: safePayload.scan_type || "page",
     url: targetUrl,
@@ -415,32 +542,52 @@ export async function analyzeThreat(payload) {
     ...(safePayload.source_page_url ? { source_page_url: safePayload.source_page_url } : {}),
   };
 
-  let normalized;
-  try {
-    const mlResponse = await postJsonWithTimeout(CONFIG.ML_API_URL, mlRequestPayload);
-    normalized = normalizeAssessment(
-      mlResponse,
+  if (!targetUrl) {
+    const failed = buildFailClosedAssessment(
+      BACKEND_STATES.UNAVAILABLE,
       targetUrl,
-      CONFIG.THRESHOLDS,
-      "ml_server"
+      "Cannot submit empty scan URL to gateway."
     );
-  } catch (err) {
-    const fallbackRaw = evaluatePhishingSignals(mlRequestPayload, CONFIG.THRESHOLDS);
-    normalized = normalizeAssessment(
-      fallbackRaw,
-      targetUrl,
-      CONFIG.THRESHOLDS,
-      "local_fallback"
-    );
-    normalized.ml_error = err instanceof Error ? err.message : "ML endpoint unavailable";
+    failed.url_features = requestSignals.url_features;
+    failed.vector_breakdown = computeThreatVectorBreakdown(failed);
+    return failed;
   }
 
-  normalized.forms_extracted = mlRequestPayload.forms_extracted;
-  normalized.query_params = mlRequestPayload.query_params;
-  normalized.dom_signals = mlRequestPayload.dom_signals;
-  normalized.url_features = mlRequestPayload.url_features;
-  normalized.vector_breakdown = computeThreatVectorBreakdown(normalized);
-  return normalized;
+  // Informational advisory hints only; Policy Guard exclusively determines authority.
+  const localAdvisory = evaluatePhishingSignals(requestSignals, CONFIG.THRESHOLDS);
+
+  const runtimeCfg = await getGatewayRuntimeConfig({ includeToken: true });
+  const baseUrl = options.baseUrl ?? runtimeCfg.baseUrl;
+  const clientId = options.clientId ?? runtimeCfg.clientId;
+  const token = options.token ?? runtimeCfg.token;
+
+  const gatewayAssessment = await submitGatewayScan(
+    {
+      ...requestSignals,
+      input_type: safePayload.input_type || "url",
+      html_excerpt: safePayload.html_excerpt,
+      text_excerpt: safePayload.text_excerpt,
+      redirect_count: safePayload.redirect_count,
+      qr_payloads: safePayload.qr_payloads ?? safePayload.qrCandidates,
+      client_advisory_verdict: localAdvisory.verdict,
+      client_advisory_score: localAdvisory.risk_score,
+    },
+    {
+      baseUrl,
+      clientId,
+      token,
+      scanType: requestSignals.scan_type,
+      requestId: requestSignals.request_id,
+      idempotencyKey: safePayload.idempotency_key || requestSignals.request_id,
+      correlationId: safePayload.correlation_id,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs,
+    }
+  );
+
+  gatewayAssessment.url_features = requestSignals.url_features;
+  gatewayAssessment.vector_breakdown = computeThreatVectorBreakdown(gatewayAssessment);
+  return gatewayAssessment;
 }
 
 async function sendTabMessageSafe(tabId, message, options = undefined) {
@@ -482,7 +629,7 @@ async function fetchImageAsDataUrl(srcUrl, tabId, frameId = 0) {
 
   if (srcUrl.startsWith("http://") || srcUrl.startsWith("https://")) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), CONFIG.REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), CONFIG.HEALTH_CHECK_TIMEOUT_MS);
     try {
       const response = await fetch(srcUrl, { signal: controller.signal });
       if (!response.ok) {
@@ -666,14 +813,14 @@ async function applyPageQrRecordsToAssessment(tabId, assessment, records) {
       id: "embedded_risky_qr",
       severity: worstQr.verdict === "critical" ? "critical" : "suspicious",
       title: `Embedded Risky QR Payload (${riskyQrs.length})`,
-      detail: `Page contains a QR code targeting ${worstQr.domain || worstQr.upi?.payee_vpa || worstQr.content} (${worstQr.verdict.toUpperCase()} ${worstQr.risk_score}/100).`,
+      detail: `Page contains a QR code targeting ${worstQr.domain || worstQr.upi?.payee_vpa || worstQr.content} (${worstQr.verdict.toUpperCase()} ${worstQr.risk_score ?? "--"}/100).`,
     });
-    if (nextVerdict === "safe") {
-      nextVerdict = "suspicious";
+    if (nextVerdict === VERDICT_LEVELS.SAFE && worstQr.authoritative) {
+      nextVerdict = VERDICT_LEVELS.SUSPICIOUS;
       nextLevel = RISK_LEVELS.MEDIUM;
-      nextScore = Math.max(nextScore, Math.min(68, Math.max(48, worstQr.risk_score - 15)));
+      nextScore = Math.max(nextScore ?? 0, Math.min(68, Math.max(48, (worstQr.risk_score ?? 60) - 15)));
       nextSummary =
-        "Embedded QR payload points to a flagged phishing target. Inspect QR Scanner tab before scanning.";
+        "Embedded QR payload flagged by Central Policy Guard. Inspect QR Scanner tab before scanning.";
     }
   }
 
@@ -693,7 +840,7 @@ async function applyPageQrRecordsToAssessment(tabId, assessment, records) {
   updated.defense_stats = await getTabDefenseStats(tabId, updated.url);
   updated.manual_lock = Boolean(updated.defense_stats?.manual_lock);
   await saveTabAssessment(tabId, updated);
-  await updateBadge(tabId, updated.verdict, records.length, protectionEnabled);
+  await updateBadge(tabId, updated.verdict, records.length, protectionEnabled, updated.backend_state);
   if (protectionEnabled) {
     await sendTabMessageSafe(tabId, {
       type: "PHISHLENS_APPLY_ASSESSMENT",
@@ -726,7 +873,7 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
   const defenseMode = await getDefenseMode();
 
   if (!isAnalyzableUrl(targetUrl)) {
-    await updateBadge(tabId, "safe", 0, protectionEnabled);
+    await updateBadge(tabId, "", 0, protectionEnabled);
     return {
       ok: true,
       unsupported: true,
@@ -751,28 +898,31 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
 
   if (!protectionEnabled) {
     const pausedAssessment = {
-      ok: true,
+      ok: false,
+      authoritative: false,
       protection_paused: true,
       protection_enabled: false,
+      backend_state: BACKEND_STATES.UNAVAILABLE,
+      incomplete_analysis: true,
       defense_mode: defenseMode,
       defense_stats: normalizeDefenseStats(null),
       vector_breakdown: { url_risk: 0, dom_traps: 0, form_exfil: 0, qr_risk: 0 },
       url: targetUrl,
       domain: extractDomain(targetUrl),
-      verdict: "safe",
-      risk_level: RISK_LEVELS.LOW,
-      risk_score: 0,
+      verdict: VERDICT_LEVELS.UNVERIFIED,
+      risk_level: RISK_LEVELS.UNKNOWN,
+      risk_score: null,
       flags: [],
       reasons: [],
       forms_extracted: Array.isArray(pagePayload?.forms_extracted) ? pagePayload.forms_extracted : [],
       query_params: pagePayload?.query_params || {},
       dom_signals: pagePayload?.dom_signals || {},
       url_features: extractUrlFeatures(targetUrl),
-      summary: "Active protection is currently paused. Re-enable the toggle to scan pages automatically.",
+      summary: "Active protection is paused. Page remains unverified until scanning is re-enabled.",
       ml_status: "idle",
       detected_qr_count: 0,
     };
-    await updateBadge(tabId, "safe", 0, false);
+    await updateBadge(tabId, VERDICT_LEVELS.UNVERIFIED, 0, false);
     if (Number.isInteger(tabId) && tabId >= 0) {
       await sendTabMessageSafe(tabId, {
         type: "PHISHLENS_APPLY_ASSESSMENT",
@@ -788,6 +938,7 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
       cached &&
       cached.url === targetUrl &&
       !cached.protection_paused &&
+      cached.authoritative &&
       Date.now() - Number(cached.cached_at || 0) < CONFIG.CACHE_TTL_MS
     ) {
       const freshStats = await getTabDefenseStats(tabId, targetUrl);
@@ -799,7 +950,13 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
         manual_lock: Boolean(freshStats.manual_lock),
         bypassed: Boolean(bypass && bypass.url === targetUrl),
       };
-      await updateBadge(tabId, hydrated.verdict, hydrated.detected_qr_count || 0, true);
+      await updateBadge(
+        tabId,
+        hydrated.verdict,
+        hydrated.detected_qr_count || 0,
+        true,
+        hydrated.backend_state
+      );
       return hydrated;
     }
   }
@@ -835,7 +992,7 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
 
     if (Number.isInteger(tabId) && tabId >= 0) {
       await saveTabAssessment(tabId, assessment);
-      await updateBadge(tabId, assessment.verdict, 0, true);
+      await updateBadge(tabId, assessment.verdict, 0, true, assessment.backend_state);
       await sendTabMessageSafe(tabId, {
         type: "PHISHLENS_APPLY_ASSESSMENT",
         assessment,
@@ -859,7 +1016,11 @@ async function analyzePagePayload(tabId, pagePayload, { forceRefresh = false } =
   }
 }
 
-async function submitFeedbackToBackend(feedbackInput, senderTab = null) {
+export async function submitFeedbackToBackend(
+  feedbackInput,
+  senderTab = null,
+  options = {}
+) {
   const userAction = feedbackInput?.user_action;
   if (!isValidUserAction(userAction)) {
     return {
@@ -881,36 +1042,30 @@ async function submitFeedbackToBackend(feedbackInput, senderTab = null) {
     await saveTabBypass(tabId, targetUrl);
   }
 
-  const payload = {
-    event_id: createRequestId("evt"),
-    timestamp: new Date().toISOString(),
-    user_action: userAction,
-    source:
-      typeof feedbackInput?.source === "string" && feedbackInput.source.trim()
-        ? feedbackInput.source.trim()
-        : "popup",
-    url: targetUrl,
-    domain: extractDomain(targetUrl),
-    verdict: feedbackInput?.verdict || cached?.verdict || "unknown",
-    risk_score: Number.isFinite(Number(feedbackInput?.risk_score))
-      ? Number(feedbackInput.risk_score)
-      : cached?.risk_score ?? 0,
-    flags: Array.isArray(feedbackInput?.flags)
-      ? feedbackInput.flags
-      : (cached?.flags || []).map((f) => f.title),
-    notes: typeof feedbackInput?.notes === "string" ? feedbackInput.notes.trim() : "",
-  };
+  const runtimeCfg = await getGatewayRuntimeConfig({ includeToken: true });
+  const baseUrl = options.baseUrl ?? runtimeCfg.baseUrl;
+  const clientId = options.clientId ?? runtimeCfg.clientId;
+  const token = options.token ?? runtimeCfg.token;
 
-  try {
-    const responseData = await postJsonWithTimeout(CONFIG.BACKEND_API_URL, payload);
-    return { ok: true, payload, response: responseData };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : "Failed to reach backend feedback server.",
-      payload,
-    };
-  }
+  return submitGatewayFeedback(
+    {
+      scan_id: feedbackInput?.scan_id ?? cached?.scan_id ?? null,
+      user_action: userAction,
+      notes: typeof feedbackInput?.notes === "string" ? feedbackInput.notes.trim() : "",
+      target_url: targetUrl,
+      client_reported_verdict: feedbackInput?.verdict || cached?.verdict || null,
+      client_reported_score: Number.isFinite(Number(feedbackInput?.risk_score))
+        ? Number(feedbackInput.risk_score)
+        : cached?.risk_score ?? null,
+    },
+    {
+      baseUrl,
+      clientId,
+      token,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs,
+    }
+  );
 }
 
 async function alertUserInTab(tabId, messageText) {
@@ -998,10 +1153,12 @@ async function resolveTargetTab(requestedTabId) {
 
 if (typeof chrome !== "undefined" && chrome.runtime) {
   chrome.runtime.onInstalled?.addListener(() => {
+    void ensureTrustedSessionAccessLevel();
     registerContextMenus();
   });
 
   chrome.runtime.onStartup?.addListener(() => {
+    void ensureTrustedSessionAccessLevel();
     registerContextMenus();
   });
 
@@ -1017,7 +1174,7 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
 
   chrome.tabs?.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status === "loading" && changeInfo.url) {
-      void getProtectionEnabled().then((enabled) => updateBadge(tabId, "safe", 0, enabled));
+      void getProtectionEnabled().then((enabled) => updateBadge(tabId, "", 0, enabled));
     }
     if ((changeInfo.status === "complete" || changeInfo.url) && tab?.url && isAnalyzableUrl(tab.url)) {
       void sendTabMessageSafe(tabId, { type: "PHISHLENS_TRIGGER_RESCAN" });
@@ -1237,12 +1394,14 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
         const lastQr = await sessionGet(SESSION_QR_KEY);
 
         if (!targetTab || !Number.isInteger(targetTab.id)) {
+          const gatewayConfig = await getGatewayStatusSummary();
           sendResponse({
             ok: true,
             unsupported: true,
             protectionEnabled,
             defenseMode,
             defenseStats: normalizeDefenseStats(null),
+            gatewayConfig,
             assessment: null,
             pageQrs: [],
             lastQr,
@@ -1254,12 +1413,14 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
         const effectiveUrl = targetTab.url || assessment?.url || "";
 
         if (!effectiveUrl || !isAnalyzableUrl(effectiveUrl)) {
+          const gatewayConfig = await getGatewayStatusSummary();
           sendResponse({
             ok: true,
             unsupported: true,
             protectionEnabled,
             defenseMode,
             defenseStats: normalizeDefenseStats(null),
+            gatewayConfig,
             assessment: {
               url: effectiveUrl,
               domain: extractDomain(effectiveUrl),
@@ -1319,6 +1480,7 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
           cachedQrs && cachedQrs.url === (assessment?.url || effectiveUrl)
             ? cachedQrs.records
             : [];
+        const gatewayConfig = await getGatewayStatusSummary();
 
         sendResponse({
           ok: true,
@@ -1328,6 +1490,7 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
           defenseStats,
           bypassed: Boolean(bypass && bypass.url === effectiveUrl),
           tabId: targetTab.id,
+          gatewayConfig,
           assessment,
           pageQrs,
           lastQr,
@@ -1335,7 +1498,132 @@ if (typeof chrome !== "undefined" && chrome.runtime) {
       })().catch((err) =>
         sendResponse({
           ok: false,
-          error: err instanceof Error ? err.message : "Failed to load popup telemetry",
+          error: redactSecretMaterial(err instanceof Error ? err.message : "Failed to load popup telemetry"),
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_GET_GATEWAY_CONFIG") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      getGatewayStatusSummary()
+        .then((config) => sendResponse({ ok: true, config }))
+        .catch((err) =>
+          sendResponse({
+            ok: false,
+            error: redactSecretMaterial(err instanceof Error ? err.message : "Failed to read gateway config."),
+          })
+        );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_SET_GATEWAY_CONFIG") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const result = await setGatewaySessionConfig({
+          baseUrl: message.baseUrl,
+          clientId: message.clientId,
+          token: message.token,
+        });
+        if (!result.ok) {
+          sendResponse(result);
+          return;
+        }
+        const targetTab = await resolveTargetTab(message.tabId);
+        let refreshedAssessment = null;
+        if (targetTab && Number.isInteger(targetTab.id) && isAnalyzableUrl(targetTab.url)) {
+          const freshDom = await sendTabMessageSafe(targetTab.id, {
+            type: "PHISHLENS_COLLECT_FEATURES",
+          });
+          refreshedAssessment = await analyzePagePayload(
+            targetTab.id,
+            freshDom?.payload || { url: targetTab.url, title: targetTab.title || "", features: {} },
+            { forceRefresh: true }
+          );
+        }
+        sendResponse({ ok: true, config: result.config, assessment: refreshedAssessment });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: redactSecretMaterial(err instanceof Error ? err.message : "Failed to save gateway configuration."),
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_CLEAR_GATEWAY_TOKEN") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const cleared = await clearGatewaySessionToken();
+        memoryAssessments.clear();
+        const targetTab = await resolveTargetTab(message.tabId);
+        let refreshedAssessment = null;
+        if (targetTab && Number.isInteger(targetTab.id) && isAnalyzableUrl(targetTab.url)) {
+          const freshDom = await sendTabMessageSafe(targetTab.id, {
+            type: "PHISHLENS_COLLECT_FEATURES",
+          });
+          refreshedAssessment = await analyzePagePayload(
+            targetTab.id,
+            freshDom?.payload || { url: targetTab.url, title: targetTab.title || "", features: {} },
+            { forceRefresh: true }
+          );
+        }
+        sendResponse({ ok: true, config: cleared.config, assessment: refreshedAssessment });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: redactSecretMaterial(err instanceof Error ? err.message : "Failed to clear session token."),
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_TEST_GATEWAY_CONNECTION") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const runtimeCfg = await getGatewayRuntimeConfig({ includeToken: false });
+        const diag = await fetchGatewayDiagnostics({
+          baseUrl: message.baseUrl ?? runtimeCfg.baseUrl,
+        });
+        sendResponse(diag);
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: redactSecretMaterial(err instanceof Error ? err.message : "Gateway probe failed."),
+        })
+      );
+      return true;
+    }
+
+    if (message.type === "PHISHLENS_FETCH_SCAN_STATUS") {
+      if (!isExtensionPage) {
+        sendResponse({ ok: false, error: "Unauthorized sender context." });
+        return false;
+      }
+      (async () => {
+        const runtimeCfg = await getGatewayRuntimeConfig({ includeToken: true });
+        const assessment = await fetchGatewayScanById(
+          message.scanId,
+          message.url || "",
+          runtimeCfg
+        );
+        sendResponse({ ok: assessment.ok, assessment });
+      })().catch((err) =>
+        sendResponse({
+          ok: false,
+          error: redactSecretMaterial(err instanceof Error ? err.message : "Failed to fetch scan status."),
         })
       );
       return true;

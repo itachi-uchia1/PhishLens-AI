@@ -160,7 +160,9 @@ def evaluate_policy(
                         code=PolicyReasonCode.INVALID_OR_REJECTED_INPUT,
                         source="policy_guard",
                         severity=FindingSeverity.HIGH,
-                        summary="Submitted target URL failed strict URL and hostname normalization.",
+                        summary=(
+                            "Submitted target URL failed strict URL and hostname normalization."
+                        ),
                     )
                 )
     elif policy_input.target_type == SanitizerInputType.HTML:
@@ -219,14 +221,15 @@ def evaluate_policy(
                 source="policy_guard",
                 severity=FindingSeverity.HIGH,
                 summary=(
-                    "Sanitizer result failed in-process provenance verification; untrusted input rejected."
+                    "Sanitizer result failed in-process provenance verification; "
+                    "untrusted input rejected."
                 ),
             )
         )
     else:
         provenance_verified = True
 
-    # Check raw_evidence vs optional omission and target alignment only when sanitizer is valid/sealed.
+    # Check raw_evidence omission and target alignment when sanitizer is valid/sealed.
     raw_evidence_present = raw_ev is not None
     if provenance_verified and raw_ev is None:
         reasons.append(
@@ -260,7 +263,9 @@ def evaluate_policy(
                         code=PolicyReasonCode.TARGET_MISMATCH,
                         source="policy_guard",
                         severity=FindingSeverity.HIGH,
-                        summary="URL sanitization raw_evidence is missing normalized URL or hostname.",
+                        summary=(
+                            "URL sanitization raw_evidence is missing normalized URL or hostname."
+                        ),
                     )
                 )
             else:
@@ -285,7 +290,9 @@ def evaluate_policy(
                                 code=PolicyReasonCode.TARGET_MISMATCH,
                                 source="policy_guard",
                                 severity=FindingSeverity.HIGH,
-                                summary="Sanitizer raw_evidence target diverges from submitted_target.",
+                                summary=(
+                                    "Sanitizer raw_evidence target diverges from submitted_target."
+                                ),
                             )
                         )
         elif (
@@ -317,7 +324,7 @@ def evaluate_policy(
                         )
                     )
 
-    # Validate LLM sha256 metadata consistency if both sanitizer raw_evidence and LLM metadata exist.
+    # Validate LLM sha256 metadata consistency if raw_evidence and LLM metadata exist.
     llm = policy_input.llm_result
     if provenance_verified and llm is not None and raw_ev is not None:
         llm_sha_prefix = llm.source_metadata.get("input_sha256_prefix")
@@ -332,7 +339,9 @@ def evaluate_policy(
                     code=PolicyReasonCode.TARGET_MISMATCH,
                     source="llm",
                     severity=FindingSeverity.HIGH,
-                    summary="LLM source_metadata input_sha256_prefix does not match sanitized input.",
+                    summary=(
+                        "LLM source_metadata input_sha256_prefix does not match sanitized input."
+                    ),
                 )
             )
 
@@ -346,8 +355,14 @@ def evaluate_policy(
     non_enforcing_sources: list[str] = []
     clean_sources: list[str] = []
     unavailable_or_disabled_sources: list[str] = []
+    contradictory_sources: list[str] = []
+    results_by_provider: dict[str, list[ThreatIntelResult]] = {}
 
-    if policy_input.target_type == SanitizerInputType.HTML and not raw_evidence_present and provenance_verified:
+    if (
+        policy_input.target_type == SanitizerInputType.HTML
+        and not raw_evidence_present
+        and provenance_verified
+    ):
         incomplete_analysis = True
 
     sorted_ti: list[ThreatIntelResult] = sorted(
@@ -356,6 +371,7 @@ def evaluate_policy(
     )
     for ti in sorted_ti:
         provider_id = ti.provider.strip().lower() or "unknown_provider"
+        results_by_provider.setdefault(provider_id, []).append(ti)
 
         if policy_input.target_type == SanitizerInputType.URL and normalized_host is not None:
             ind_valid, ind_host = _safe_host_from_indicator(ti.matched_indicator)
@@ -366,7 +382,9 @@ def evaluate_policy(
                         code=PolicyReasonCode.MALFORMED_OR_CONTRADICTORY_EVIDENCE,
                         source="threat_intel",
                         severity=FindingSeverity.MEDIUM,
-                        summary=f"Threat-intel provider '{provider_id}' returned malformed indicator.",
+                        summary=(
+                            f"Threat-intel provider '{provider_id}' returned malformed indicator."
+                        ),
                     )
                 )
             elif ind_host is not None and ind_host != normalized_host:
@@ -385,6 +403,7 @@ def evaluate_policy(
 
         if (ti.status == ThreatLookupStatus.THREAT_FOUND) != ti.threat_found:
             contradictory_threat_block = True
+            contradictory_sources.append(provider_id)
             reasons.append(
                 PolicyReason(
                     code=PolicyReasonCode.THREAT_INTEL_CONTRADICTORY_RESULT,
@@ -398,8 +417,12 @@ def evaluate_policy(
             )
             continue
 
-        if ti.status == ThreatLookupStatus.NO_THREAT and ti.error_category != ThreatErrorCategory.NONE:
+        if (
+            ti.status == ThreatLookupStatus.NO_THREAT
+            and ti.error_category != ThreatErrorCategory.NONE
+        ):
             incomplete_analysis = True
+            contradictory_sources.append(provider_id)
             reasons.append(
                 PolicyReason(
                     code=PolicyReasonCode.THREAT_INTEL_CONTRADICTORY_RESULT,
@@ -472,6 +495,37 @@ def evaluate_policy(
                     )
                 )
 
+    for provider_id, dup_results in sorted(results_by_provider.items()):
+        if len(dup_results) <= 1:
+            continue
+        distinct_statuses = {item.status for item in dup_results}
+        distinct_threats = {item.threat_found for item in dup_results}
+        distinct_errors = {item.error_category for item in dup_results}
+        if len(distinct_statuses) > 1 or len(distinct_threats) > 1 or len(distinct_errors) > 1:
+            incomplete_analysis = True
+            contradictory_sources.append(provider_id)
+            clean_sources = [src for src in clean_sources if src != provider_id]
+            dup_sev = (
+                FindingSeverity.HIGH
+                if any(
+                    item.status == ThreatLookupStatus.THREAT_FOUND or item.threat_found
+                    for item in dup_results
+                )
+                else FindingSeverity.MEDIUM
+            )
+            reasons.append(
+                PolicyReason(
+                    code=PolicyReasonCode.THREAT_INTEL_CONTRADICTORY_RESULT,
+                    source="threat_intel",
+                    severity=dup_sev,
+                    summary=(
+                        f"Conflicting duplicate threat-intel results reported for "
+                        f"provider '{provider_id}'; cannot trust favorable subset."
+                    ),
+                )
+            )
+
+    clean_set = set(clean_sources) - set(contradictory_sources)
     if not sorted_ti:
         incomplete_analysis = True
         reasons.append(
@@ -485,9 +539,39 @@ def evaluate_policy(
     else:
         gsb_id = ThreatProviderName.GOOGLE_SAFE_BROWSING.value
         urlhaus_id = ThreatProviderName.URLHAUS.value
-        if gsb_id not in clean_sources and gsb_id not in confirmed_sources:
+        urlhaus_clean = (
+            urlhaus_id in clean_set
+            and urlhaus_id not in unavailable_or_disabled_sources
+            and urlhaus_id not in non_enforcing_sources
+        )
+        gsb_clean = (
+            gsb_id in clean_set
+            and gsb_id not in unavailable_or_disabled_sources
+            and gsb_id not in non_enforcing_sources
+        )
+
+        if not urlhaus_clean and urlhaus_id not in confirmed_sources:
             incomplete_analysis = True
-            if gsb_id not in unavailable_or_disabled_sources and gsb_id not in non_enforcing_sources:
+            if urlhaus_id not in results_by_provider:
+                reasons.append(
+                    PolicyReason(
+                        code=PolicyReasonCode.THREAT_INTEL_MISSING,
+                        source="threat_intel",
+                        severity=FindingSeverity.MEDIUM,
+                        summary=(
+                            "URLhaus threat-intelligence result is missing; "
+                            "coverage is incomplete."
+                        ),
+                    )
+                )
+
+        if not gsb_clean and gsb_id not in confirmed_sources:
+            incomplete_analysis = True
+            if (
+                gsb_id not in unavailable_or_disabled_sources
+                and gsb_id not in non_enforcing_sources
+                and gsb_id not in contradictory_sources
+            ):
                 reasons.append(
                     PolicyReason(
                         code=PolicyReasonCode.SAFE_BROWSING_DISABLED,
@@ -499,7 +583,8 @@ def evaluate_policy(
                         ),
                     )
                 )
-        if urlhaus_id in clean_sources and gsb_id not in clean_sources:
+
+        if urlhaus_clean and not gsb_clean:
             reasons.append(
                 PolicyReason(
                     code=PolicyReasonCode.THREAT_INTEL_NO_THREAT_PARTIAL,
@@ -512,7 +597,7 @@ def evaluate_policy(
                 )
             )
 
-    # --- C. Deterministic sanitizer & structural findings (trusted only after provenance passes) ---
+    # --- C. Deterministic sanitizer findings (trusted only after provenance passes) ---
     sanitizer_high_count = 0
     sanitizer_has_warnings = False
     sanitizer_force_block = False
@@ -525,7 +610,10 @@ def evaluate_policy(
         other_findings = [
             f
             for f in sanitization.security_findings
-            if f.severity != FindingSeverity.HIGH and (f.is_suspicious or f.severity != FindingSeverity.INFO)
+            if (
+                f.severity != FindingSeverity.HIGH
+                and (f.is_suspicious or f.severity != FindingSeverity.INFO)
+            )
         ]
 
         if high_findings:
@@ -537,7 +625,8 @@ def evaluate_policy(
                     source="sanitizer",
                     severity=FindingSeverity.HIGH,
                     summary=(
-                        f"Sanitizer detected {len(high_findings)} high-severity security finding(s)."
+                        f"Sanitizer detected {len(high_findings)} "
+                        "high-severity security finding(s)."
                     ),
                 )
             )
@@ -549,7 +638,8 @@ def evaluate_policy(
                     source="sanitizer",
                     severity=FindingSeverity.MEDIUM,
                     summary=(
-                        f"Sanitizer detected {len(other_findings)} security or hidden-content finding(s)."
+                        f"Sanitizer detected {len(other_findings)} "
+                        "security or hidden-content finding(s)."
                     ),
                 )
             )
@@ -596,7 +686,9 @@ def evaluate_policy(
                         code=PolicyReasonCode.SANITIZER_SECURITY_FINDING,
                         source="sanitizer",
                         severity=FindingSeverity.MEDIUM,
-                        summary="Sanitizer stripped or flagged suspicious DOM/form/script elements.",
+                        summary=(
+                            "Sanitizer stripped or flagged suspicious DOM/form/script elements."
+                        ),
                     )
                 )
 
@@ -608,7 +700,10 @@ def evaluate_policy(
             sanitizer_has_warnings = True
             max_pi_severity = (
                 FindingSeverity.HIGH
-                if any(ind.severity == FindingSeverity.HIGH for ind in sanitization.prompt_injection_indicators)
+                if any(
+                    ind.severity == FindingSeverity.HIGH
+                    for ind in sanitization.prompt_injection_indicators
+                )
                 else FindingSeverity.MEDIUM
             )
             reasons.append(
@@ -617,8 +712,25 @@ def evaluate_policy(
                     source="sanitizer",
                     severity=max_pi_severity,
                     summary=(
-                        f"Detected {len(sanitization.prompt_injection_indicators)} prompt-injection "
-                        "indicator(s) in untrusted content."
+                        f"Detected {len(sanitization.prompt_injection_indicators)} "
+                        "prompt-injection indicator(s) in untrusted content."
+                    ),
+                )
+            )
+
+        if (
+            sanitization.warnings
+            or sanitization.status == SanitizationStatus.COMPLETED_WITH_WARNINGS
+        ):
+            sanitizer_has_warnings = True
+            reasons.append(
+                PolicyReason(
+                    code=PolicyReasonCode.SANITIZER_WARNINGS_PRESENT,
+                    source="sanitizer",
+                    severity=FindingSeverity.MEDIUM,
+                    summary=(
+                        f"Sanitizer completed with {len(sanitization.warnings)} warning(s) "
+                        "(status=completed_with_warnings); cannot treat as unconditionally clean."
                     ),
                 )
             )
@@ -701,6 +813,7 @@ def evaluate_policy(
     llm_escalates = False
     llm_uncertain = False
     llm_high_risk = False
+    llm_warning_present = False
     if llm is None:
         if policy_input.require_llm:
             incomplete_analysis = True
@@ -755,6 +868,34 @@ def evaluate_policy(
             )
         )
     else:
+        llm_truncated = bool(
+            llm.source_metadata.get("truncated_for_llm") is True
+            or llm.source_metadata.get("finish_reason") == "length"
+        )
+        llm_warning_present = bool(
+            llm.status == LLMAnalysisStatus.COMPLETED_WITH_WARNINGS
+            or llm_truncated
+            or llm.source_metadata.get("prompt_injection_detected") is True
+        )
+        if llm_truncated:
+            incomplete_analysis = True
+        if llm_warning_present:
+            reasons.append(
+                PolicyReason(
+                    code=PolicyReasonCode.LLM_COMPLETED_WITH_WARNINGS,
+                    source="llm",
+                    severity=(
+                        FindingSeverity.MEDIUM
+                        if llm.source_metadata.get("prompt_injection_detected") is True
+                        else FindingSeverity.LOW
+                    ),
+                    summary=(
+                        "Advisory LLM completed with warnings or truncation; "
+                        "cannot satisfy clean low-risk confirmation."
+                    ),
+                )
+            )
+
         assessment = llm.risk_assessment
         if assessment == LLMRiskAssessmentLevel.HIGH_RISK_SIGNAL:
             llm_escalates = True
@@ -784,10 +925,13 @@ def evaluate_policy(
                     code=PolicyReasonCode.LLM_UNCERTAIN_SIGNAL,
                     source="llm",
                     severity=FindingSeverity.LOW,
-                    summary="Advisory LLM reported uncertain assessment; requires conservative review.",
+                    summary=(
+                        "Advisory LLM reported uncertain assessment; "
+                        "requires conservative review."
+                    ),
                 )
             )
-        else:
+        elif not llm_warning_present:
             reasons.append(
                 PolicyReason(
                     code=PolicyReasonCode.LLM_LOW_RISK_ADVISORY,
@@ -828,7 +972,11 @@ def evaluate_policy(
         or (
             ml_suspicious
             and llm_escalates
-            and ((ml_prob is not None and ml_prob >= 0.70) or llm_high_risk or sanitizer_has_warnings)
+            and (
+                (ml_prob is not None and ml_prob >= 0.70)
+                or llm_high_risk
+                or sanitizer_has_warnings
+            )
         )
     )
     has_positive_warning_signal = bool(
@@ -867,14 +1015,19 @@ def evaluate_policy(
             else PolicyAnalysisStatus.COMPLETE_WITH_WARNINGS
         )
         risk_score = max(85.0, float(ml_score_100 or 0))
-    elif has_positive_warning_signal or llm_uncertain or incomplete_analysis:
+    elif (
+        has_positive_warning_signal
+        or llm_uncertain
+        or llm_warning_present
+        or incomplete_analysis
+    ):
         final_decision = PolicyDecision.WARN
         analysis_status = (
             PolicyAnalysisStatus.INCOMPLETE
             if incomplete_analysis
             else PolicyAnalysisStatus.COMPLETE_WITH_WARNINGS
         )
-        if has_positive_warning_signal:
+        if has_positive_warning_signal or llm_warning_present:
             warning_floor = (
                 75.0
                 if (llm_high_risk or sanitizer_high_count > 0 or prompt_injection_detected)
@@ -909,7 +1062,7 @@ def evaluate_policy(
         reasons=ordered_reasons,
     )
 
-    # Strictly non-sensitive structured audit metadata (no secrets, URLs with auth, PII, or prompts).
+    # Strictly non-sensitive structured audit metadata (no secrets, credentials, or prompts).
     audit_metadata = {
         "decision": final_decision.value,
         "analysis_status": analysis_status.value,
@@ -922,8 +1075,9 @@ def evaluate_policy(
         "threat_intel": {
             "confirmed_sources": sorted(set(confirmed_sources)),
             "non_enforcing_sources": sorted(set(non_enforcing_sources)),
-            "clean_sources": sorted(set(clean_sources)),
+            "clean_sources": sorted(clean_set),
             "unavailable_or_disabled_sources": sorted(set(unavailable_or_disabled_sources)),
+            "contradictory_sources": sorted(set(contradictory_sources)),
         },
         "ml": {
             "status": ml.status.value if ml is not None else "missing",
@@ -937,6 +1091,7 @@ def evaluate_policy(
             "risk_assessment": (
                 llm.risk_assessment.value if llm is not None and llm.risk_assessment else None
             ),
+            "warnings_present": llm_warning_present,
             "advisory_only": llm.advisory_only if llm is not None else True,
             "can_authorize_safe": llm.can_authorize_safe if llm is not None else False,
         },
@@ -945,10 +1100,13 @@ def evaluate_policy(
             "is_valid": sanitization.is_valid,
             "provenance_verified": provenance_verified,
             "raw_evidence_present": raw_evidence_present,
+            "warnings_count": len(sanitization.warnings),
             "security_finding_count": len(sanitization.security_findings),
             "prompt_injection_indicator_count": len(sanitization.prompt_injection_indicators),
             "sensitive_finding_count": len(sanitization.sensitive_data_findings),
-            "sensitive_counts_by_category": dict(sanitization.redaction_metadata.counts_by_category),
+            "sensitive_counts_by_category": dict(
+                sanitization.redaction_metadata.counts_by_category
+            ),
         },
     }
 
@@ -966,4 +1124,4 @@ def evaluate_policy(
     )
 
 
-# What we have coded so far: Implemented deterministic Policy Guard evaluator in app/services/policy_guard.py.
+# What we have coded so far: Implemented deterministic Policy Guard in app/services/policy_guard.py.

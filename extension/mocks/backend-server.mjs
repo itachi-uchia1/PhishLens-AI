@@ -14,8 +14,9 @@ import fsp from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CONFIG } from "../config.js";
 import { isValidUserAction } from "../lib/analyzer.js";
+
+export const DEFAULT_BACKEND_MOCK_URL = "http://127.0.0.1:8080/api/feedback";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -102,7 +103,7 @@ export function createBackendServer({
   testPagesDir = DEFAULT_TEST_PAGES_DIR,
   logger = console.log,
 } = {}) {
-  const backendUrl = new URL(CONFIG.BACKEND_API_URL);
+  const backendUrl = new URL(DEFAULT_BACKEND_MOCK_URL);
   const feedbackPath = backendUrl.pathname || "/api/feedback";
   const resolvedTestDir = path.resolve(testPagesDir);
 
@@ -238,9 +239,9 @@ export function createBackendServer({
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const backendUrl = new URL(CONFIG.BACKEND_API_URL);
+  const backendUrl = new URL(DEFAULT_BACKEND_MOCK_URL);
   const host = backendUrl.hostname || "127.0.0.1";
-  const port = Number(backendUrl.port) || 8000;
+  const port = Number(backendUrl.port) || 8080;
   const server = createBackendServer();
   server.listen(port, host, () => {
     console.log(`[BACKEND-MOCK] Listening on http://${host}:${port}${backendUrl.pathname}`);

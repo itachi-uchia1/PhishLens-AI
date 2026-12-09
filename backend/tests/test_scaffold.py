@@ -10,9 +10,11 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.config import BACKEND_DIR, Settings, get_settings
+from app.schemas.policy import PolicyAnalysisStatus, PolicyDecision, PolicyEvaluationInput
+from app.schemas.sanitization import SanitizerInputType
 from app.services.llm_analyzer import analyze_with_llm_placeholder
 from app.services.ml_inference import predict_phishing_placeholder
-from app.services.policy_guard import evaluate_policy_placeholder
+from app.services.policy_guard import evaluate_policy
 from app.services.qr_parser import parse_qr_upi_placeholder
 from app.services.sanitizer import InputSanitizationService
 from app.utils.domain import normalize_hostname
@@ -82,13 +84,16 @@ def test_root_health_ready_docs_and_dashboard_endpoints(client: TestClient) -> N
     ready_res = client.get("/ready")
     assert ready_res.status_code == 200
     ready_data = ready_res.json()
-    assert ready_data["status"] == "scaffold_ready"
+    assert ready_data["status"] == "ready"
     assert ready_data["http_ready"] is True
     assert ready_data["database_initialized"] is True
     assert ready_data["ml_model_loaded"] is False
     assert ready_data["subsystems"]["database"] == "ready"
+    assert ready_data["subsystems"]["sanitizer"] == "ready"
+    assert ready_data["subsystems"]["policy_guard"] == "ready"
     assert ready_data["subsystems"]["ml_inference"] == "placeholder"
-    assert ready_data["subsystems"]["policy_guard"] == "placeholder"
+    assert ready_data["subsystems"]["llm_analyzer"] == "disabled"
+    assert ready_data["subsystems"]["threat_intel"] == "partial"
 
     docs_res = client.get("/docs")
     assert docs_res.status_code == 200
@@ -100,12 +105,18 @@ def test_root_health_ready_docs_and_dashboard_endpoints(client: TestClient) -> N
         assert "PhishLens AI Telemetry Dashboard" in dash_res.text
 
 
-def test_placeholder_api_routes_fail_closed_with_501(client: TestClient) -> None:
-    """Unimplemented future API routes must return 501 rather than fake SAFE results."""
-    analyze_res = client.post("/api/v1/analyze", json={"url": "https://example.test"})
-    assert analyze_res.status_code == 501
-    assert analyze_res.json()["ok"] is False
-    assert analyze_res.json()["status"] == "not_implemented"
+def test_analyze_pipeline_and_remaining_placeholders_fail_closed(client: TestClient) -> None:
+    """Analyze returns conservative non-ALLOW verdict; unimplemented endpoints still return 501."""
+    analyze_res = client.post(
+        "/api/v1/analyze",
+        json={"input_type": "url", "content": "https://example.test"},
+    )
+    assert analyze_res.status_code == 200
+    analyze_body = analyze_res.json()
+    assert analyze_body["final_decision"] == "WARN"
+    assert analyze_body["analysis_status"] == "incomplete"
+    assert analyze_body["incomplete_analysis"] is True
+    assert analyze_body["scan_id"] is not None
 
     feedback_res = client.post("/api/v1/feedback", json={"user_action": "confirm_scam"})
     assert feedback_res.status_code == 501
@@ -126,8 +137,17 @@ async def test_placeholder_services_and_utils_raise_not_implemented() -> None:
         await predict_phishing_placeholder("https://example.test")
     with pytest.raises(NotImplementedError):
         await analyze_with_llm_placeholder({"url": "https://example.test"})
-    with pytest.raises(NotImplementedError):
-        await evaluate_policy_placeholder()
+    url_sanitized = sanitizer.sanitize("https://example.test", input_type=SanitizerInputType.URL)
+    policy_res = evaluate_policy(
+        PolicyEvaluationInput(
+            submitted_target="https://example.test",
+            target_type=SanitizerInputType.URL,
+            sanitization_result=url_sanitized,
+        )
+    )
+    assert policy_res.final_decision == PolicyDecision.WARN
+    assert policy_res.analysis_status == PolicyAnalysisStatus.INCOMPLETE
+    assert policy_res.incomplete_analysis is True
     with pytest.raises(NotImplementedError):
         await parse_qr_upi_placeholder("upi://pay?pa=test@sbi")
     with pytest.raises(NotImplementedError):

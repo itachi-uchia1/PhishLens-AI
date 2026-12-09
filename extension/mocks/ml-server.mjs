@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { CONFIG } from "../config.js";
 import { evaluatePhishingSignals } from "../lib/heuristics.js";
 
+export const DEFAULT_ML_MOCK_URL = "http://127.0.0.1:8001/predict";
 const MAX_BODY_BYTES = 1024 * 1024;
 
 function sendJson(res, statusCode, payload) {
@@ -54,7 +55,7 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 }
 
 export function createMlServer({ logger = console.log } = {}) {
-  const mlUrl = new URL(CONFIG.ML_API_URL);
+  const mlUrl = new URL(DEFAULT_ML_MOCK_URL);
   const predictPath = mlUrl.pathname || "/predict";
 
   return http.createServer(async (req, res) => {
@@ -108,7 +109,7 @@ export function createMlServer({ logger = console.log } = {}) {
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const mlUrl = new URL(CONFIG.ML_API_URL);
+  const mlUrl = new URL(DEFAULT_ML_MOCK_URL);
   const host = mlUrl.hostname || "127.0.0.1";
   const port = Number(mlUrl.port) || 8001;
   const server = createMlServer();

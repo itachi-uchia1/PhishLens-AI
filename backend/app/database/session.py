@@ -38,10 +38,11 @@ _state = _DatabaseState()
 
 
 def _configure_sqlite_pragmas(dbapi_connection: Any, _connection_record: object) -> None:
-    """Enforce SQLite foreign-key constraints and lock timeout on every DBAPI connection."""
+    """Enforce SQLite foreign-key constraints, WAL concurrency, and lock timeout."""
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA busy_timeout=5000")
     finally:
         cursor.close()

@@ -13,12 +13,23 @@ export const VERDICT_LEVELS = Object.freeze({
   SAFE: "safe",
   SUSPICIOUS: "suspicious",
   CRITICAL: "critical",
+  UNVERIFIED: "unverified",
+});
+
+export const BACKEND_STATES = Object.freeze({
+  SAFE: "SAFE",
+  WARN: "WARN",
+  BLOCK: "BLOCK",
+  UNAVAILABLE: "UNAVAILABLE",
+  AUTHENTICATION_REQUIRED: "AUTHENTICATION_REQUIRED",
+  INVALID_RESPONSE: "INVALID_RESPONSE",
 });
 
 export const RISK_LEVELS = Object.freeze({
   LOW: "LOW",
   MEDIUM: "MEDIUM",
   HIGH: "HIGH",
+  UNKNOWN: "UNKNOWN",
 });
 
 const UPI_LURE_RE = /(refund|cashback|reward|bonus|kyc|urgent|verify|claim|lottery|prize|suspend|block)/i;
@@ -63,17 +74,20 @@ export function resolveVerdict(score, thresholds = {}) {
 }
 
 /**
- * Convert a verdict string or numeric risk score into `LOW`, `MEDIUM`, or `HIGH`.
+ * Convert a verdict string or numeric risk score into `LOW`, `MEDIUM`, `HIGH`, or `UNKNOWN`.
  *
- * @param {"safe"|"suspicious"|"critical"|number} verdictOrScore
+ * @param {"safe"|"suspicious"|"critical"|"unverified"|number} verdictOrScore
  * @param {{ SUSPICIOUS_MIN?: number, CRITICAL_MIN?: number }} [thresholds]
- * @returns {"LOW"|"MEDIUM"|"HIGH"}
+ * @returns {"LOW"|"MEDIUM"|"HIGH"|"UNKNOWN"}
  */
 export function resolveRiskLevel(verdictOrScore, thresholds = {}) {
   const verdict =
     typeof verdictOrScore === "string"
       ? verdictOrScore.toLowerCase()
       : resolveVerdict(verdictOrScore, thresholds);
+  if (verdict === VERDICT_LEVELS.UNVERIFIED || verdict === "unknown") {
+    return RISK_LEVELS.UNKNOWN;
+  }
   if (verdict === VERDICT_LEVELS.CRITICAL || verdict === "high") {
     return RISK_LEVELS.HIGH;
   }
@@ -402,20 +416,59 @@ export function normalizeAssessment(
   rawResponse,
   targetUrl,
   thresholds = {},
-  source = "ml_server"
+  source = "gateway"
 ) {
   const obj = rawResponse && typeof rawResponse === "object" ? rawResponse : {};
-  const riskScore = clampScore(obj.risk_score ?? obj.score ?? 0);
-  const verdict = resolveVerdict(riskScore, thresholds);
+  const rawScore = obj.risk_score ?? obj.score;
+  const hasFiniteScore =
+    rawScore !== null &&
+    rawScore !== undefined &&
+    rawScore !== "" &&
+    typeof rawScore !== "boolean" &&
+    Number.isFinite(Number(rawScore));
+  const unverifiedState =
+    obj.ok === false ||
+    obj.verdict === VERDICT_LEVELS.UNVERIFIED ||
+    obj.backend_state === BACKEND_STATES.UNAVAILABLE ||
+    obj.backend_state === BACKEND_STATES.AUTHENTICATION_REQUIRED ||
+    obj.backend_state === BACKEND_STATES.INVALID_RESPONSE ||
+    !hasFiniteScore;
+
+  const riskScore = hasFiniteScore ? clampScore(rawScore) : null;
+  const verdict = unverifiedState
+    ? VERDICT_LEVELS.UNVERIFIED
+    : resolveVerdict(riskScore, thresholds);
   const riskLevel = resolveRiskLevel(verdict, thresholds);
   const flags = normalizeFlags(obj.flags);
   const url = typeof obj.url === "string" && obj.url.trim() ? obj.url.trim() : targetUrl;
   const reasons = Array.isArray(obj.reasons)
-    ? obj.reasons.map((r) => String(r)).filter(Boolean)
+    ? obj.reasons
+        .map((r) => (r && typeof r === "object" ? String(r.message || r.code || "") : String(r)))
+        .filter(Boolean)
     : flags.map((f) => f.title);
 
   return {
-    ok: obj.ok !== false,
+    ok: !unverifiedState && obj.ok !== false,
+    authoritative: !unverifiedState && obj.authoritative !== false,
+    scan_id: Number.isInteger(Number(obj.scan_id)) && Number(obj.scan_id) >= 1 ? Number(obj.scan_id) : null,
+    final_decision: typeof obj.final_decision === "string" ? obj.final_decision : null,
+    backend_state:
+      typeof obj.backend_state === "string" && obj.backend_state.trim()
+        ? obj.backend_state.trim()
+        : unverifiedState
+          ? BACKEND_STATES.INVALID_RESPONSE
+          : verdict === VERDICT_LEVELS.CRITICAL
+            ? BACKEND_STATES.BLOCK
+            : verdict === VERDICT_LEVELS.SUSPICIOUS
+              ? BACKEND_STATES.WARN
+              : BACKEND_STATES.SAFE,
+    analysis_status:
+      typeof obj.analysis_status === "string" && obj.analysis_status.trim()
+        ? obj.analysis_status.trim()
+        : unverifiedState
+          ? "incomplete"
+          : "complete",
+    incomplete_analysis: Boolean(obj.incomplete_analysis || unverifiedState),
     url,
     domain: extractDomain(url),
     risk_score: riskScore,
@@ -433,15 +486,15 @@ export function normalizeAssessment(
           ? "High-confidence phishing indicators detected. Sensitive inputs locked."
           : verdict === VERDICT_LEVELS.SUSPICIOUS
             ? "Elevated phishing indicators present. Verify sender and domain before proceeding."
-            : "No phishing signals detected on this page.",
+            : verdict === VERDICT_LEVELS.UNVERIFIED
+              ? "Security verification unavailable. Backend Policy Guard could not confirm page safety."
+              : "No phishing signals detected on this page.",
     model_version:
       typeof obj.model_version === "string" && obj.model_version.trim()
         ? obj.model_version.trim()
-        : source === "local_fallback"
-          ? "local-heuristic-fallback-v1"
-          : "phishlens-ml",
+        : "phishlens-gateway-v1",
     source,
-    ml_status: source === "ml_server" ? "online" : "offline",
+    ml_status: unverifiedState ? "unavailable" : "online",
     analyzed_at:
       typeof obj.analyzed_at === "string" && obj.analyzed_at.trim()
         ? obj.analyzed_at.trim()
@@ -450,11 +503,12 @@ export function normalizeAssessment(
 }
 
 /**
- * Build a unified QR scan record combining raw decoded payload, optional ML URL
+ * Build a unified QR scan record combining raw decoded payload, optional gateway URL
  * assessment, parsed UPI metadata, and source metadata for popup and alert rendering.
+ * Never defaults an unverified URL QR scan to a clean "safe" verdict.
  *
  * @param {string} content - Decoded QR string.
- * @param {object|null} assessment - Normalized ML assessment when payload is a URL.
+ * @param {object|null} assessment - Normalized gateway assessment when payload is a URL.
  * @param {object} [meta]
  * @returns {object}
  */
@@ -465,13 +519,17 @@ export function buildQrScanRecord(content, assessment = null, meta = {}) {
     !assessment && !isUrl
       ? classifyDangerousQrScheme(cleanContent, meta.sourcePageUrl || "")
       : null;
-  const effectiveVerdict = assessment?.verdict || schemeAlert?.verdict || (isUrl ? "safe" : "text");
-  const effectiveScore = assessment?.risk_score ?? schemeAlert?.risk_score ?? 0;
+  const effectiveVerdict =
+    assessment?.verdict || schemeAlert?.verdict || (isUrl ? VERDICT_LEVELS.UNVERIFIED : "text");
+  const effectiveScore =
+    assessment?.risk_score !== undefined
+      ? assessment.risk_score
+      : schemeAlert?.risk_score ?? (isUrl ? null : 0);
   const effectiveSummary =
     assessment?.summary ||
     schemeAlert?.summary ||
     (isUrl
-      ? "URL decoded from QR image."
+      ? "URL decoded from QR image; awaiting central backend verification."
       : "Plain-text / non-URL QR payload decoded.");
   const effectiveFlags = Array.isArray(assessment?.flags)
     ? assessment.flags
@@ -479,6 +537,8 @@ export function buildQrScanRecord(content, assessment = null, meta = {}) {
 
   return {
     content: cleanContent,
+    scan_id: assessment?.scan_id ?? null,
+    backend_state: assessment?.backend_state ?? (isUrl ? BACKEND_STATES.UNAVAILABLE : null),
     is_url: isUrl,
     dangerous_scheme: Boolean(schemeAlert),
     upi: schemeAlert?.upi || null,
@@ -488,7 +548,9 @@ export function buildQrScanRecord(content, assessment = null, meta = {}) {
     risk_score: effectiveScore,
     summary: effectiveSummary,
     flags: effectiveFlags,
-    reasons: effectiveFlags.map((f) => f.title),
+    reasons: Array.isArray(assessment?.reasons) && assessment.reasons.length > 0
+      ? assessment.reasons
+      : effectiveFlags.map((f) => f.title),
     source_label: typeof meta.sourceLabel === "string" ? meta.sourceLabel : "qr_image",
     src_url: typeof meta.srcUrl === "string" ? meta.srcUrl : "",
     scanned_at: new Date().toISOString(),

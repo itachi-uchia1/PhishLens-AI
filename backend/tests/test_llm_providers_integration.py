@@ -38,6 +38,7 @@ from app.schemas.llm import (
     LLMTrustBoundaryContext,
     SanitizedUntrustedPayload,
 )
+from app.schemas.policy import PolicyDecision, PolicyEvaluationInput
 from app.schemas.sanitization import (
     FindingSeverity,
     SanitizationResult,
@@ -54,7 +55,7 @@ from app.services.llm_base import (
 )
 from app.services.nvidia_nim_client import NvidiaNimClient
 from app.services.openrouter_client import OpenRouterClient
-from app.services.policy_guard import evaluate_policy_placeholder
+from app.services.policy_guard import evaluate_policy
 from app.services.sanitizer import _SANITIZER_PROVENANCE_KEY, InputSanitizationService
 
 _TEST_NIM_SECRET = "nvapi-integration-synthetic-key-1111"
@@ -318,10 +319,16 @@ async def test_integration_a_application_lifecycle_and_default_disabled(tmp_path
             assert client.get("/health").status_code == 200
             ready = client.get("/ready")
             assert ready.status_code == 200
-            assert ready.json()["status"] == "scaffold_ready"
-            assert ready.json()["subsystems"]["llm_analyzer"] == "placeholder"
-            analyze_res = client.post("/api/v1/analyze", json={"url": "https://example.test"})
-            assert analyze_res.status_code == 501
+            assert ready.json()["status"] == "ready"
+            assert ready.json()["subsystems"]["llm_analyzer"] == "disabled"
+            assert ready.json()["subsystems"]["policy_guard"] == "ready"
+            analyze_res = client.post(
+                "/api/v1/analyze",
+                json={"input_type": "url", "content": "https://example.test"},
+            )
+            assert analyze_res.status_code == 200
+            assert analyze_res.json()["final_decision"] == "WARN"
+            assert analyze_res.json()["incomplete_analysis"] is True
 
             # Disabled providers return explicit PROVIDER_DISABLED without HTTP calls.
             res = client.post(
@@ -766,8 +773,22 @@ async def test_integration_f_advisory_safe_recommendation_never_authorizes(
     assert data["risk_assessment"] == LLMRiskAssessmentLevel.LOW_RISK_SIGNAL.value
     assert data["advisory_only"] is True
     assert data["can_authorize_safe"] is False
-    with pytest.raises(NotImplementedError):
-        await evaluate_policy_placeholder()
+
+    html_sanitized = InputSanitizationService(settings).sanitize(
+        "<p>Account notice</p>",
+        input_type=SanitizerInputType.HTML,
+    )
+    policy_res = evaluate_policy(
+        PolicyEvaluationInput(
+            target_type=SanitizerInputType.HTML,
+            sanitization_result=html_sanitized,
+            llm_result=LLMAnalysisResult.model_validate(
+                {k: v for k, v in data.items() if k != "is_available"}
+            ),
+        ),
+        settings=settings,
+    )
+    assert policy_res.final_decision == PolicyDecision.WARN
 
 
 # --- G. Database Session Cleanup and Rollback ---
