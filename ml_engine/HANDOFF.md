@@ -1,11 +1,13 @@
 # PhishLens AI — Member 2 Handoff & Integration Guide (`ml_engine/`)
 
-> **Solo Pre-Production Freeze Checklist (`v2` Ready)**
+> **Backend Compatibility Ready (`v3` — Python `3.11.15` / `scikit-learn==1.5.0` / `joblib==1.4.2`)**
 >
-> - **Status:** `ACCEPTED` (solo pre-production complete) — ready for `v0.1` contract ratification and `v0.3` backend adapter plug-in whenever Member 1 & Member 3 are ready.
-> - **Active Model (`v2`):** `ml_engine/models/model.pkl` (`ml_engine/models/archive/model_v2.pkl`) — SHA-256 `58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7`
-> - **Preserved Rollback (`v1`):** `ml_engine/models/archive/model_v1.pkl` — SHA-256 `58c8614d8cdb6b88e5773722d0ca866eb59cc0b0b72172c06e4106f470be07c3`
-> - **Verification & Quality Gates:** `35/35 pytest` (`84%` coverage across `scripts/`) | `ruff check scripts/ tests/` clean | `mypy scripts/` clean (`11 source files`) | `python -m scripts.verify_my_part` `5/5 PASS`
+> - **Status:** `TESTED` (`ml_engine/` ready for backend plug-in; stop before modifying backend files per review boundary)
+> - **Active Model (`v3`):** `ml_engine/models/model.pkl` (`ml_engine/models/archive/model_v3.pkl`) — SHA-256 `5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484` (`serialization_format: "joblib"`, `classes: [0, 1]`, `supports_predict_proba: true`)
+> - **Feature Contract (`feature_names.json`):** `18` features — SHA-256 `80bf962e5141779c879b73ce01af1fd4c10fcf64d94070334c9cee265f31875f` (see [contracts/FEATURE_CONTRACT.md](contracts/FEATURE_CONTRACT.md))
+> - **Inference Adapter Contract:** [contracts/INFERENCE_ADAPTER_CONTRACT.md](contracts/INFERENCE_ADAPTER_CONTRACT.md)
+> - **Preserved Archives:** `model_v2.pkl` (`58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7`, Python 3.14.7/sklearn 1.9.1) and `model_v1.pkl` (`58c8614d8cdb6b88e5773722d0ca866eb59cc0b0b72172c06e4106f470be07c3`)
+> - **Verification & Quality Gates:** `36/36 pytest` in `Python 3.11.15` (`scikit-learn==1.5.0`, `joblib==1.4.2`) AND `36/36 pytest` in `Python 3.14.7` | `ruff check scripts/ tests/` clean | `mypy scripts/` clean (`11 source files`) | `python -m scripts.verify_my_part` `5/5 PASS` (in Python 3.11.15)
 
 This document defines the plug-and-play integration contracts for **Member 1 (Backend Lead)** and **Member 3 (Browser Extension Developer)** to integrate Stage 1 ML scoring (`MLInterface`), anti-prompt-injection sanitization, and the Stage 7 Human-in-the-Loop feedback workflow under [.agents/skills/phishlens-plug-and-play/SKILL.md](../.agents/skills/phishlens-plug-and-play/SKILL.md).
 
@@ -15,13 +17,14 @@ This document defines the plug-and-play integration contracts for **Member 1 (Ba
 
 Mount or package these files inside the FastAPI backend runtime (`MLAdapter` must import **only** `MLInterface` and `sanitizer.sanitize_for_llm` — never `train_model.py` or `dataset_builder.py`):
 
-1. `ml_engine/models/model.pkl` — Trained Stage 1 Random Forest (`predict_proba`, class `1` = phishing)
+1. `ml_engine/models/model.pkl` — Trained Stage 1 Random Forest (`v3`, `predict_proba`, class `0` = benign, class `1` = phishing)
 2. `ml_engine/models/feature_names.json` — Canonical ordered list of 18 feature names
-3. `ml_engine/models/metadata.json` — Model version, SHA-256 checksum, library versions, and evaluation metrics
-4. `ml_engine/scripts/ml_interface.py` — Dedicated fail-closed `MLInterface` inference adapter
+3. `ml_engine/models/metadata.json` — Model version, serialization format, classes, SHA-256 checksums, library versions, and evaluation metrics
+4. `ml_engine/scripts/ml_interface.py` — Dedicated fail-closed `MLInterface` inference adapter (supports `from_model_path(...)` and `strict_version_check=True`)
 5. `ml_engine/scripts/feature_extraction.py` — Deterministic 18-feature extractor used internally by `MLInterface`
 6. `ml_engine/scripts/sanitizer.py` — HTML/CSS hidden prompt-injection stripper & PII redactor
-7. `ml_engine/contracts/sample_io.json` — Reproducible contract fixtures for backend integration testing
+7. `ml_engine/contracts/sample_io.json`, [contracts/FEATURE_CONTRACT.md](contracts/FEATURE_CONTRACT.md), and [contracts/INFERENCE_ADAPTER_CONTRACT.md](contracts/INFERENCE_ADAPTER_CONTRACT.md) — Reproducible fixtures and authoritative feature/adapter contracts
+8. `ml_engine/requirements-py311.txt` — Exact Python 3.11 dependency pins (`scikit-learn==1.5.0`, `joblib==1.4.2`, `python-whois==0.8.0`, `beautifulsoup4==4.12.3`, `levenshtein==0.25.1`)
 
 ### Copy-Paste `MLInterface` & Sanitizer Verification Snippet
 
@@ -30,12 +33,12 @@ Run from `ml_engine/` (or with `PYTHONPATH` pointing to `ml_engine/`):
 ```python
 from pathlib import Path
 
-from scripts.ml_interface import MLInterface
-from scripts.sanitizer import sanitize_for_llm
+from ml_engine.scripts.ml_interface import MLInterface
+from ml_engine.scripts.sanitizer import sanitize_for_llm
 
-ml = MLInterface(models_dir=Path("models"), verify_sha256=True)
+ml = MLInterface(models_dir=Path("ml_engine/models"), verify_sha256=True, strict_version_check=True)
 health = ml.health()
-assert health["status"] == "ok", f"ML unavailable: {health['error']}"
+assert health["status"] == "ok" and health["runtime_compatible"], f"ML unavailable: {health['error']}"
 
 # Stage 1 ML prediction (fail-closed: errors return status='unavailable', prediction='UNAVAILABLE')
 result = ml.predict(
@@ -65,29 +68,21 @@ print("Sanitized payload:", sanitized)
 
 ---
 
-## 2. Runtime & Version Alignment Note (Python 3.11 Docker vs. Local Training)
+## 2. Runtime & Version Alignment Note (`v3` Python `3.11.15` Backend Compatible)
 
-Current active **v2 Hybrid (Real-World Threat Feeds + Synthetic DOM/UPI Quishing)** metadata (`ml_engine/models/metadata.json`):
+Current active **v3 Hybrid (Real-World Threat Feeds + Synthetic DOM/UPI Quishing)** metadata (`ml_engine/models/metadata.json`):
 
-- `version`: `v2` (previous `v1` baseline preserved at `ml_engine/models/archive/model_v1.pkl`)
-- `python_version`: `3.14.7`
-- `sklearn_version`: `1.9.1`
-- `joblib_version`: `1.6.0`
-- `sha256`: `58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7`
+- `version`: `v3` (`v2` and `v1` preserved in `ml_engine/models/archive/`)
+- `serialization_format`: `joblib`
+- `python_version`: `3.11.15`
+- `sklearn_version`: `1.5.0`
+- `joblib_version`: `1.4.2`
+- `classes`: `[0, 1]` (`0` = benign, `1` = phishing; `supports_predict_proba: true`)
+- `sha256`: `5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484`
+- `feature_names_sha256`: `80bf962e5141779c879b73ce01af1fd4c10fcf64d94070334c9cee265f31875f`
 - `dataset_size`: `13,500` (`9,500` real URLs + `4,000` synthetic DOM/UPI Quishing samples across `9,267` unique registered domains)
 
-`scripts/ml_interface.py`, `scripts/feature_extraction.py`, and `scripts/sanitizer.py` use strictly **Python 3.11+ compatible syntax** (`pyproject.toml` enforces `target-version = "py311"` in `ruff` and `python_version = "3.11"` in `mypy`).
-
-Because `joblib`/`pickle` serialized `scikit-learn` models must match the `scikit-learn` version inside Member 1's Python 3.11 Docker container, regenerate `v2` cleanly inside the locked backend environment with:
-
-```bash
-python -m scripts.fetch_real_datasets
-python -m scripts.dataset_builder --external-csv data/external/real_urls_train.csv --exclude-csv data/external/benchmark_real_500.csv
-python -m scripts.train_model --version v2
-python -m scripts.benchmark
-```
-
-*(Note: `data/external/` is gitignored via `ml_engine/.gitignore` so raw live threat URLs are never committed. Running `fetch_real_datasets` downloads only public feed lists and Tranco Top-1M — never opening phishing links — and automatically falls back to `Phishing.Database` when legacy anonymous URLhaus endpoints return `HTTP 410 Gone`.)*
+`scripts/ml_interface.py`, `scripts/feature_extraction.py`, and `scripts/sanitizer.py` use strictly **Python 3.11+ compatible syntax** and package-relative imports so `backend/` can import `ml_engine.scripts.ml_interface` directly when the repository root is on `PYTHONPATH`. See `ml_engine/requirements-py311.txt` for missing backend packages (`beautifulsoup4`, `levenshtein`) that must still be added to `backend/requirements.txt` during backend connection.
 
 ---
 
@@ -102,16 +97,16 @@ python -m scripts.benchmark
 - **Synthetic DOM / UPI Quishing Baseline (`4,000` rows):** `900` benign general, `1,100` benign auth portals, `1,560` synthetic phishing, `440` Indian UPI Quishing traps.
 - **Zero Domain Overlap:** Both `real_urls_train.csv` vs. `benchmark_real_500.csv` and all 80/20 splits enforce `domain_overlap_count = 0` via registered-domain grouping.
 
-### 5-Fold Domain-Grouped Cross-Validation & Real-World Holdout (`model_v2.pkl`)
-- **5-Fold `StratifiedGroupKFold` CV (`13,500` rows):** Accuracy `0.9279 +/- 0.0077`, F1 `0.9245`, ROC-AUC `0.9773`, FPR `0.0277`.
-- **Domain-Disjoint 80/20 Holdout (`2,700` test rows):** Accuracy `0.9244`, Precision `0.9751`, Recall `0.8711`, F1 `0.9202`, ROC-AUC `0.9777`, FPR `0.0222`.
+### 5-Fold Domain-Grouped Cross-Validation & Real-World Holdout (`model_v3.pkl`)
+- **5-Fold `StratifiedGroupKFold` CV (`13,500` rows):** Accuracy `0.9274 +/- 0.0085`, F1 `0.9239`, ROC-AUC `0.9772`, FPR `0.0267`.
+- **Domain-Disjoint 80/20 Holdout (`2,700` test rows):** Accuracy `0.9252`, Precision `0.9775`, Recall `0.8704`, F1 `0.9208`, ROC-AUC `0.9770`, FPR `0.0200`.
 - **Real-World Holdout (`data/external/benchmark_real_500.csv`, 500 unseen URLs):**
-  - Overall: Accuracy `0.8800` (`88.00%`), Precision `0.9847`, Recall `0.7720`, F1 `0.8655`, ROC-AUC `0.9474`, FPR `0.0120` (`1.20%`)
+  - Overall: Accuracy `0.8660` (`86.60%`), Precision `0.9692`, Recall `0.7560`, F1 `0.8494`, ROC-AUC `0.9449`, FPR `0.0240` (`2.40%`)
   - **Indian Bank/Gov/UPI Portals (`40` `/login` & `/portal` URLs):** **`40/40` (`100.00%` Specificity | `0.0000` FPR)**
-  - Tranco Unseen Benign: `207/210` (`98.57%`)
-  - Stage 1 Latency: mean `15.680 ms`, P50 `14.738 ms`, **P95 `20.980 ms`** (`<50ms` target)
+  - Tranco Unseen Benign: `204/210` (`97.14%`)
+  - Stage 1 Latency: mean `2.038 ms`, P50 `1.860 ms`, **P95 `2.494 ms`** (`<50ms` target)
 - **Synthetic DOM/UPI Quishing Baseline (`data/benchmark_100.csv`, 100 unseen samples):**
-  - Accuracy `0.9800` (`98.00%`), Recall `1.0000` (`35/35` Standard Phishing + `15/15` UPI Quishing Traps), Legitimate Sites `48/50` (`96.00%`), ROC-AUC `1.0000`, FPR `0.0400`, **P95 latency `25.097 ms`**.
+  - Accuracy `0.9800` (`98.00%`), Recall `1.0000` (`35/35` Standard Phishing + `15/15` UPI Quishing Traps), Legitimate Sites `48/50` (`96.00%`), ROC-AUC `1.0000`, FPR `0.0400`, **P95 latency `2.453 ms`**.
 - **Sanitizer Adversarial Resilience:** **`16/16` (`100%`)** passed (`ml_engine/reports/benchmark_results.md`).
 
 ### Adversarial Hardening Guarantees
@@ -198,9 +193,9 @@ python -m scripts.feedback_manager review --db data/phishlens_mock.db
 # 5. Run gated retraining (promotes candidate version only if Recall/F1 gate passes; marks rows consumed)
 python -m scripts.feedback_manager retrain --db data/phishlens_mock.db
 
-# 6. Demonstrate instant rollback back to v1 or v2
-python -m scripts.feedback_manager rollback --version v1
+# 6. Demonstrate instant rollback back to v2 or restore v3
 python -m scripts.feedback_manager rollback --version v2
+python -m scripts.feedback_manager rollback --version v3
 
 # 7. Run Stage 1 Synthetic + Real-World Holdout + Sanitizer benchmark & show reports
 python -m scripts.benchmark

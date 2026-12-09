@@ -40,7 +40,7 @@ from sklearn.model_selection import (
     train_test_split,
 )
 
-from scripts.feature_extraction import (
+from .feature_extraction import (
     FEATURE_NAMES,
     extract_domain,
     extract_feature_vector,
@@ -537,14 +537,22 @@ def export_model_bundle(
 
     feature_names_path = models_dir / "feature_names.json"
     feature_names_path.write_text(json.dumps(FEATURE_NAMES, indent=2) + "\n", encoding="utf-8")
+    feature_names_sha256 = hashlib.sha256(feature_names_path.read_bytes()).hexdigest()
 
+    classes_list = [int(c) for c in getattr(model, "classes_", [0, 1])]
     metadata: dict[str, Any] = {
         "version": version_tag,
         "trained_at": trained_at,
         "sha256": sha256_digest,
+        "feature_names_sha256": feature_names_sha256,
+        "serialization_format": "joblib",
         "python_version": platform.python_version(),
         "sklearn_version": str(sklearn.__version__),
         "joblib_version": str(joblib.__version__),
+        "feature_count": len(FEATURE_NAMES),
+        "classes": classes_list,
+        "class_mapping": {"0": "benign", "1": "phishing"},
+        "supports_predict_proba": bool(hasattr(model, "predict_proba")),
         "dataset_size": dataset_size,
         "train_size": train_size,
         "test_size": test_size,

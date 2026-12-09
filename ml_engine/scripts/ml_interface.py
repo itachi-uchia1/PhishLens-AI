@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import platform
 import warnings
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ import joblib
 import numpy as np
 import sklearn
 
-from scripts.feature_extraction import FEATURE_NAMES, extract_features
+from .feature_extraction import FEATURE_NAMES, extract_features
 
 _DEFAULT_MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 
@@ -31,18 +32,37 @@ class MLInterface:
         self,
         models_dir: Path | str = _DEFAULT_MODELS_DIR,
         verify_sha256: bool = True,
+        strict_version_check: bool = False,
     ) -> None:
-        self.models_dir = Path(models_dir)
+        raw_path = Path(models_dir)
+        self.models_dir = raw_path.parent if raw_path.suffix.lower() == ".pkl" else raw_path
         self.verify_sha256 = bool(verify_sha256)
+        self.strict_version_check = bool(strict_version_check)
         self.is_ready: bool = False
         self.load_error: str | None = None
         self.model: Any = None
         self.model_version: str | None = None
         self.model_sha256: str | None = None
+        self.feature_names_sha256: str | None = None
         self.expected_features: list[str] = []
         self.metadata: dict[str, Any] = {}
         self.version_warnings: list[str] = []
+        self._phishing_class_index: int = 1
         self._load_and_validate()
+
+    @classmethod
+    def from_model_path(
+        cls,
+        model_path: Path | str,
+        verify_sha256: bool = True,
+        strict_version_check: bool = False,
+    ) -> MLInterface:
+        """Instantiate MLInterface from either a model file path or bundle directory."""
+        return cls(
+            models_dir=model_path,
+            verify_sha256=verify_sha256,
+            strict_version_check=strict_version_check,
+        )
 
     def _load_and_validate(self) -> None:
         """Load model bundle and verify checksums, feature schema, and versions."""
@@ -84,15 +104,40 @@ class MLInterface:
             return
 
         try:
-            loaded_features = json.loads(features_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            features_bytes = features_path.read_bytes()
+            self.feature_names_sha256 = hashlib.sha256(features_bytes).hexdigest()
+            loaded_features = json.loads(features_bytes.decode("utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             self.load_error = "Failed to parse feature_names.json."
             return
         if not isinstance(loaded_features, list) or loaded_features != FEATURE_NAMES:
             self.load_error = "feature_names.json does not match expected 18-feature contract."
             return
+        expected_features_sha = meta_raw.get("feature_names_sha256")
+        if (
+            self.verify_sha256
+            and isinstance(expected_features_sha, str)
+            and expected_features_sha
+            and self.feature_names_sha256 != expected_features_sha
+        ):
+            self.load_error = "feature_names.json SHA-256 mismatch against metadata.json."
+            return
         self.expected_features = [str(name) for name in loaded_features]
 
+        ser_fmt = meta_raw.get("serialization_format")
+        if ser_fmt is not None and str(ser_fmt).strip().lower() != "joblib":
+            self.load_error = f"Unsupported model serialization_format: {ser_fmt}."
+            return
+
+        meta_py = meta_raw.get("python_version")
+        runtime_py = platform.python_version()
+        if meta_py:
+            meta_py_mm = ".".join(str(meta_py).split(".")[:2])
+            runtime_py_mm = ".".join(runtime_py.split(".")[:2])
+            if meta_py_mm != runtime_py_mm:
+                self.version_warnings.append(
+                    f"Python minor version mismatch: trained={meta_py}, runtime={runtime_py}"
+                )
         meta_sklearn = meta_raw.get("sklearn_version")
         if meta_sklearn and str(meta_sklearn) != str(sklearn.__version__):
             self.version_warnings.append(
@@ -105,6 +150,10 @@ class MLInterface:
                 f"joblib version mismatch: trained={meta_joblib}, runtime={joblib.__version__}"
             )
 
+        if self.strict_version_check and self.version_warnings:
+            self.load_error = "; ".join(self.version_warnings)
+            return
+
         try:
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
@@ -115,9 +164,31 @@ class MLInterface:
             self.load_error = "Failed to load serialized model.pkl artifact."
             return
 
+        if self.strict_version_check and self.version_warnings:
+            self.load_error = "; ".join(self.version_warnings)
+            return
+
         if not hasattr(model, "predict_proba"):
             self.load_error = "Loaded model artifact lacks predict_proba method."
             return
+
+        n_features_in = getattr(model, "n_features_in_", len(FEATURE_NAMES))
+        if int(n_features_in) != len(FEATURE_NAMES):
+            self.load_error = (
+                f"Loaded model expects {n_features_in} features, "
+                f"contract requires {len(FEATURE_NAMES)}."
+            )
+            return
+
+        raw_classes = getattr(model, "classes_", None)
+        if raw_classes is None:
+            self.load_error = "Loaded model artifact lacks classes_ attribute."
+            return
+        classes_list = [int(c) for c in raw_classes]
+        if set(classes_list) != {0, 1} or len(classes_list) != 2:
+            self.load_error = f"Unexpected model classes_: {classes_list}. Expected [0, 1]."
+            return
+        self._phishing_class_index = classes_list.index(1)
 
         self.model = model
         self.is_ready = True
@@ -138,12 +209,25 @@ class MLInterface:
 
     def health(self) -> dict[str, Any]:
         """Report model readiness, checksum, runtime versions, and any load error."""
+        raw_classes = getattr(self.model, "classes_", []) if self.model is not None else []
         return {
             "status": "ok" if self.is_ready else "unavailable",
             "model_version": self.model_version,
             "sha256": self.model_sha256,
+            "feature_names_sha256": self.feature_names_sha256,
+            "serialization_format": self.metadata.get("serialization_format", "joblib"),
+            "python_version": platform.python_version(),
             "sklearn_version": str(sklearn.__version__),
             "joblib_version": str(joblib.__version__),
+            "trained_python_version": self.metadata.get("python_version"),
+            "trained_sklearn_version": self.metadata.get("sklearn_version"),
+            "trained_joblib_version": self.metadata.get("joblib_version"),
+            "runtime_compatible": bool(self.is_ready and not self.version_warnings),
+            "supports_predict_proba": bool(
+                self.model is not None and hasattr(self.model, "predict_proba")
+            ),
+            "classes": [int(c) for c in raw_classes],
+            "class_mapping": {"0": "benign", "1": "phishing"},
             "feature_count": len(self.expected_features) if self.is_ready else 0,
             "version_warnings": list(self.version_warnings),
             "error": self.load_error,
@@ -172,7 +256,7 @@ class MLInterface:
         try:
             x_arr = np.asarray([clean_vec], dtype=np.float64)
             probs = self.model.predict_proba(x_arr)
-            prob = float(probs[0][1])
+            prob = float(probs[0][self._phishing_class_index])
         except Exception:  # noqa: BLE001 - inference errors must fail closed as unavailable
             return self._unavailable_response("Stage 1 ML inference failed.")
 

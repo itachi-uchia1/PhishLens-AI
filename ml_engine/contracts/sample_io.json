@@ -1,7 +1,18 @@
 {
-  "schema_version": "1.0.0",
-  "model_version": "v2",
-  "model_sha256": "58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7",
+  "schema_version": "1.1.0",
+  "model_version": "v3",
+  "model_sha256": "5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484",
+  "feature_names_sha256": "80bf962e5141779c879b73ce01af1fd4c10fcf64d94070334c9cee265f31875f",
+  "serialization_format": "joblib",
+  "trained_runtime": {
+    "python_version": "3.11.15",
+    "sklearn_version": "1.5.0",
+    "joblib_version": "1.4.2"
+  },
+  "class_mapping": {
+    "0": "benign",
+    "1": "phishing"
+  },
   "cases": {
     "benign_portal": {
       "input": {
@@ -17,10 +28,10 @@
       },
       "expected_output": {
         "status": "ok",
-        "risk_probability": 0.014417,
-        "risk_score_100": 1,
+        "risk_probability": 0.027857,
+        "risk_score_100": 3,
         "prediction": "SAFE",
-        "model_version": "v2",
+        "model_version": "v3",
         "feature_vector": [
           23.0,
           9.0,
@@ -30,7 +41,7 @@
           0.0,
           0.0,
           3.0,
-          3.6753108689123635,
+          3.6753108689123644,
           0.0,
           5200.0,
           1.0,
@@ -50,7 +61,7 @@
           "at_symbol_count": 0.0,
           "ip_literal": 0.0,
           "suspicious_keywords_count": 3.0,
-          "shannon_entropy": 3.6753108689123635,
+          "shannon_entropy": 3.6753108689123644,
           "levenshtein_min_distance": 0.0,
           "whois_age_days": 5200.0,
           "form_count": 1.0,
@@ -78,10 +89,10 @@
       },
       "expected_output": {
         "status": "ok",
-        "risk_probability": 0.9925,
-        "risk_score_100": 99,
+        "risk_probability": 0.970186,
+        "risk_score_100": 97,
         "prediction": "PHISHING",
-        "model_version": "v2",
+        "model_version": "v3",
         "feature_vector": [
           45.0,
           26.0,
@@ -142,10 +153,10 @@
       },
       "expected_output": {
         "status": "ok",
-        "risk_probability": 0.895598,
-        "risk_score_100": 90,
+        "risk_probability": 0.804451,
+        "risk_score_100": 80,
         "prediction": "PHISHING",
-        "model_version": "v2",
+        "model_version": "v3",
         "feature_vector": [
           35.0,
           22.0,
@@ -155,7 +166,7 @@
           0.0,
           0.0,
           6.0,
-          4.171860873964197,
+          4.171860873964196,
           13.0,
           2.0,
           1.0,
@@ -175,7 +186,7 @@
           "at_symbol_count": 0.0,
           "ip_literal": 0.0,
           "suspicious_keywords_count": 6.0,
-          "shannon_entropy": 4.171860873964197,
+          "shannon_entropy": 4.171860873964196,
           "levenshtein_min_distance": 13.0,
           "whois_age_days": 2.0,
           "form_count": 1.0,

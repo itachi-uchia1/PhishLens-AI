@@ -1,20 +1,20 @@
-# PhishLens AI — Stage 1 Evaluation & Resilience Benchmark (v2)
+# PhishLens AI — Stage 1 Evaluation & Resilience Benchmark (v3)
 
 ## Real-World Holdout (Unseen OpenPhish/URLhaus + Tranco/Indian Portals)
 
 | Metric | Value |
 | :--- | :--- |
 | Samples Evaluated | `500` (`250` phishing / `250` benign) |
-| Accuracy | `0.8800` (88.00%) |
-| Precision | `0.9847` |
-| Recall | `0.7720` (77.20%) |
-| F1-Score | `0.8655` |
-| ROC-AUC | `0.9474` |
-| False Positive Rate (FPR) | `0.0120` (1.20%) |
-| Mean Stage 1 Latency | `15.680 ms` |
-| P50 Latency | `14.738 ms` |
-| P95 Latency | `20.980 ms` |
-| Max Latency | `46.107 ms` |
+| Accuracy | `0.8660` (86.60%) |
+| Precision | `0.9692` |
+| Recall | `0.7560` (75.60%) |
+| F1-Score | `0.8494` |
+| ROC-AUC | `0.9449` |
+| False Positive Rate (FPR) | `0.0240` (2.40%) |
+| Mean Stage 1 Latency | `2.038 ms` |
+| P50 Latency | `1.860 ms` |
+| P95 Latency | `2.494 ms` |
+| Max Latency | `32.841 ms` |
 
 ### Indian Portal Benign Specificity / FPR (Held-Out Login & Portal URLs)
 
@@ -30,9 +30,9 @@
 
 | Source | Samples | Correctly Classified | Detection / Specificity Rate |
 | :--- | :---: | :---: | :---: |
-| OpenPhish Unseen Phishing | 62 | 39 | `62.90%` |
-| Phishing.Database Unseen Phishing | 188 | 154 | `81.91%` |
-| Tranco Unseen Benign | 210 | 207 | `98.57%` |
+| OpenPhish Unseen Phishing | 62 | 37 | `59.68%` |
+| Phishing.Database Unseen Phishing | 188 | 152 | `80.85%` |
+| Tranco Unseen Benign | 210 | 204 | `97.14%` |
 | Indian Bank/Gov/UPI Portals (Benign) | 40 | 40 | `100.00%` |
 
 ## (a) Synthetic DOM/UPI Quishing Baseline — Stage 1 ML Benchmark Metrics & Latency (100 Unseen Synthetic Samples)
@@ -45,10 +45,10 @@
 | F1-Score | `0.9804` |
 | ROC-AUC | `1.0000` |
 | False Positive Rate (FPR) | `0.0400` (4.00%) |
-| Mean End-to-End Latency | `17.334 ms` |
-| P50 Latency | `15.208 ms` |
-| P95 Latency | `25.097 ms` |
-| Max Latency | `77.927 ms` |
+| Mean End-to-End Latency | `1.969 ms` |
+| P50 Latency | `1.862 ms` |
+| P95 Latency | `2.453 ms` |
+| Max Latency | `3.225 ms` |
 
 ## (b) Attack Category Breakdown (Synthetic DOM/UPI Quishing Baseline)
 
@@ -83,8 +83,8 @@
 
 | Field | Value |
 | :--- | :--- |
-| Version | `v2` |
-| SHA-256 | `58ce25e576bce45cda75042c02026572ec9a6aca4f9fdbccd6c1e31a6a5122e7` |
-| scikit-learn Version | `1.9.1` |
-| Python Version (Trained) | `3.14.7` |
+| Version | `v3` |
+| SHA-256 | `5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484` |
+| scikit-learn Version | `1.5.0` |
+| Python Version (Trained) | `3.11.15` |
 | Features | `18` |
