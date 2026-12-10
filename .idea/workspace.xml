@@ -4,9 +4,7 @@
     <option name="autoReloadType" value="ALL" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="4526ee7d-abc6-49cf-b207-5eea24f74586" name="Changes" comment="">
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-    </list>
+    <list default="true" id="4526ee7d-abc6-49cf-b207-5eea24f74586" name="Changes" comment="new file" />
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -39,23 +37,23 @@
 }</component>
   <component name="NextEditCompletionFeaturesState">
     <decayedCancelled>
-      <entry key="MS100" value="1.0002277920573008" />
-      <entry key="MS500" value="1.202011810928457" />
-      <entry key="S2" value="2.0083401260862934" />
-      <entry key="S5" value="2.511749883225689" />
-      <entry key="S10" value="2.941075658190562" />
-      <entry key="S30" value="4.833437312157123" />
-      <entry key="S60" value="6.344737928537792" />
-      <entry key="M2" value="7.484716112558075" />
-      <entry key="M5" value="8.341473653198502" />
-      <entry key="M10" value="8.661300493892679" />
-      <entry key="M15" value="8.772048015442579" />
-      <entry key="M30" value="8.884933663657623" />
-      <entry key="H1" value="8.942191552224584" />
-      <entry key="H2" value="8.971026616548684" />
-      <entry key="H4" value="8.985495975738946" />
-      <entry key="D1" value="8.997580251698349" />
-      <entry key="W1" value="8.999654262580766" />
+      <entry key="MS100" value="1.00002218599009" />
+      <entry key="MS500" value="1.2236340787407016" />
+      <entry key="S2" value="2.6946529964612846" />
+      <entry key="S5" value="3.790512844653114" />
+      <entry key="S10" value="4.512769467902718" />
+      <entry key="S30" value="6.613448398793749" />
+      <entry key="S60" value="8.20477459207794" />
+      <entry key="M2" value="9.403441054323132" />
+      <entry key="M5" value="10.30556632777621" />
+      <entry key="M10" value="10.64271237199769" />
+      <entry key="M15" value="10.759509437502317" />
+      <entry key="M30" value="10.878589703412596" />
+      <entry key="H1" value="10.939000633000086" />
+      <entry key="H2" value="10.96942638785277" />
+      <entry key="H4" value="10.984694664806455" />
+      <entry key="D1" value="10.997446533316673" />
+      <entry key="W1" value="10.999635155871006" />
     </decayedCancelled>
     <decayedSelected>
       <entry key="MS100" value="0.0" />
@@ -77,23 +75,23 @@
       <entry key="W1" value="0.0" />
     </decayedSelected>
     <decayedShown>
-      <entry key="MS100" value="0.952856510785875" />
-      <entry key="MS500" value="1.1906605429076522" />
-      <entry key="S2" value="2.0037011082824225" />
-      <entry key="S5" value="2.5091915641467044" />
-      <entry key="S10" value="2.9345331075319474" />
-      <entry key="S30" value="4.811193074393123" />
-      <entry key="S60" value="6.324039879643856" />
-      <entry key="M2" value="7.470571150716559" />
-      <entry key="M5" value="8.334645958581943" />
-      <entry key="M10" value="8.657665737316401" />
-      <entry key="M15" value="8.769573649389631" />
-      <entry key="M30" value="8.88367033836951" />
-      <entry key="H1" value="8.941553250063404" />
-      <entry key="H2" value="8.97070579243424" />
-      <entry key="H4" value="8.9853351437688" />
-      <entry key="D1" value="8.997553387907853" />
-      <entry key="W1" value="8.999650423462842" />
+      <entry key="MS100" value="0.9526560884704612" />
+      <entry key="MS500" value="1.2060829246511202" />
+      <entry key="S2" value="2.6802340874558137" />
+      <entry key="S5" value="3.7822187239832723" />
+      <entry key="S10" value="4.503489833007667" />
+      <entry key="S30" value="6.59081777829627" />
+      <entry key="S60" value="8.183847579714854" />
+      <entry key="M2" value="9.389116979976011" />
+      <entry key="M5" value="10.29863830325043" />
+      <entry key="M10" value="10.639021196444737" />
+      <entry key="M15" value="10.756995943584222" />
+      <entry key="M30" value="10.87730602349605" />
+      <entry key="H1" value="10.938351949477793" />
+      <entry key="H2" value="10.96910032123437" />
+      <entry key="H4" value="10.984531198526069" />
+      <entry key="D1" value="10.997419228652085" />
+      <entry key="W1" value="10.999631253726324" />
     </decayedShown>
   </component>
   <component name="ProjectColorInfo">{
@@ -108,25 +106,25 @@
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent"><![CDATA[{
-  "keyToString": {
-    "ASKED_SHARE_PROJECT_CONFIGURATION_FILES": "true",
-    "ModuleVcsDetector.initialDetectionPerformed": "true",
-    "Node.js.background.js.executor": "Run",
-    "RunOnceActivity.ShowReadmeOnStart": "true",
-    "RunOnceActivity.git.unshallow": "true",
-    "RunOnceActivity.typescript.service.memoryLimit.init": "true",
-    "app.teamhub.selectedTeam": "https://github.com/itachi-uchia1/PhishLens-AI",
-    "git-widget-placeholder": "ml-v3-runtime-compatible",
-    "git.auto.fetch.suggestion.counter": "1",
-    "node.js.detected.package.eslint": "true",
-    "node.js.detected.package.tslint": "true",
-    "node.js.selected.package.eslint": "(autodetect)",
-    "node.js.selected.package.tslint": "(autodetect)",
-    "nodejs_package_manager_path": "npm",
-    "python.packages.toolwindow.project.migrated.to.right.top.v2": "true"
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ASKED_SHARE_PROJECT_CONFIGURATION_FILES&quot;: &quot;true&quot;,
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;Node.js.background.js.executor&quot;: &quot;Run&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
+    &quot;app.teamhub.selectedTeam&quot;: &quot;https://github.com/itachi-uchia1/PhishLens-AI&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;ml-v3-runtime-compatible&quot;,
+    &quot;git.auto.fetch.suggestion.counter&quot;: &quot;1&quot;,
+    &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
+    &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
+    &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
+    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
+    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
+    &quot;python.packages.toolwindow.project.migrated.to.right.top.v2&quot;: &quot;true&quot;
   }
-}]]></component>
+}</component>
   <component name="SharedIndexes">
     <attachedChunks>
       <set>
@@ -152,6 +150,7 @@
       <workItem from="1796631730969" duration="1081000" />
       <workItem from="1796789919120" duration="293000" />
       <workItem from="1796790912538" duration="2854000" />
+      <workItem from="1796926211460" duration="529000" />
     </task>
     <task id="LOCAL-00001" summary="new addition">
       <option name="closed" value="true" />
@@ -217,7 +216,15 @@
       <option name="project" value="LOCAL" />
       <updated>1796800389715</updated>
     </task>
-    <option name="localTasksCounter" value="9" />
+    <task id="LOCAL-00009" summary="new file">
+      <option name="closed" value="true" />
+      <created>1796926437987</created>
+      <option name="number" value="00009" />
+      <option name="presentableId" value="LOCAL-00009" />
+      <option name="project" value="LOCAL" />
+      <updated>1796926437988</updated>
+    </task>
+    <option name="localTasksCounter" value="10" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -225,6 +232,7 @@
   </component>
   <component name="VcsManagerConfiguration">
     <MESSAGE value="new addition" />
-    <option name="LAST_COMMIT_MESSAGE" value="new addition" />
+    <MESSAGE value="new file" />
+    <option name="LAST_COMMIT_MESSAGE" value="new file" />
   </component>
 </project>
