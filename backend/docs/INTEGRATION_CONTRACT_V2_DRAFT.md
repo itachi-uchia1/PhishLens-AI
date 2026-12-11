@@ -1,27 +1,22 @@
-# PhishLens AI — Central Integration Contract v2.0 (DRAFT)
+# PhishLens AI — Central Integration Contract v2.0 (DRAFT — REV 2)
 
-**Version:** `2.0-draft`  
+**Version:** `2.0-draft-rev2`  
 **Owner:** Member 1 — Backend Lead (`macOS`)  
-**Status:** `DRAFT FOR PHASE A REVIEW` (Do not implement V2 code changes until Member 2 and Member 3 complete read-only reviews and `INTEGRATION_CONTRACT_V2.md` is approved.)  
-**Baseline:** `main` @ `4774fc490c89f211d5b5aab259d56e370501ea61` | ML v3 @ `fe8aac1e1583f0f83e3841f9c21b9de28204d8df`  
-**V1 Compatibility:** Existing `api_version="1.0"` routes remain temporarily supported for backward compatibility; all new cross-component evidence flows target `api_version="2.0"`.
+**Status:** `DRAFT FOR SECOND PEER REVIEW (PHASE A.3)` — Do not implement Phase B code until Member 2 and Member 3 approve this exact SHA-256 and Member 1 publishes `backend/docs/INTEGRATION_CONTRACT_V2.md`.  
+**Main Baseline:** `4774fc490c89f211d5b5aab259d56e370501ea61` | **ML v3 Commit:** `fe8aac1e1583f0f83e3841f9c21b9de28204d8df`  
+**V1 Compatibility:** Existing `api_version="1.0"` routes remain supported for backward compatibility during migration; all repaired cross-component evidence flows target `api_version="2.0"`.
 
 ---
 
-## 1. Purpose & Repaired Integration Gaps
+## 1. Purpose & Architecture Invariant
 
-V1 (`BrowserExtensionScanPayload`) dropped security-critical browser observations before they reached `ScanPipelineService` and `MLInterface`:
-1. `dom_signals.text_sample` and top-level `text_excerpt` were dropped or ignored when `input_type="url"`.
-2. Form action URLs and `button[formaction]` / `input[formaction]` targets were lost.
-3. Standalone sensitive `<input>` fields outside `<form>` elements were not represented.
-4. `"pin-otp"` field classification did not map reliably to PIN/OTP flags.
-5. Form truncation (`.slice(...)` at collection caps) was hidden instead of signaled.
-6. Raw decoded UPI QR payloads were omitted, while untrusted client `payee_domain_match` booleans were forwarded.
-7. Missing `redirect_count` was silently fabricated as `0`.
+V2 repairs the evidence loss between the Chrome MV3 extension, FastAPI Integration Gateway, and ML v3 inference engine while preserving:
+`Observe → Sanitize → Detect → Analyze → Decide → Authorize → Defend → Verify → Learn`.
 
-V2 preserves the existing pipeline invariant:
-`Observe → Sanitize → Detect → Analyze → Decide → Authorize → Defend → Verify → Learn`,
-with **Policy Guard** remaining sole final decision authority (`ALLOW` / `WARN` / `BLOCK`) and **ML v3** remaining Stage 1 statistical evidence (`class 0 = benign`, `class 1 = phishing`, `risk_probability = P(class == 1)`, `use_whois=False`).
+**Authority Separation:**
+- **Policy Guard** (`backend/app/services/policy_guard.py`) is the sole authoritative final decision layer (`ALLOW` / `WARN` / `BLOCK`).
+- **ML v3** (`MLInterface`) is Stage 1 statistical evidence (`class 0 = benign`, `class 1 = phishing`, `risk_probability = P(class == 1)`, `use_whois=False`).
+- **LLM** (`LLMAnalyzerService`) is strictly advisory-only (`advisory_only=True`, `can_authorize_safe=False`).
 
 ---
 
@@ -45,37 +40,45 @@ All V2 Pydantic DTOs MUST enforce `ConfigDict(extra="forbid", frozen=True, str_s
 | `require_llm` | `bool` | Default `False` | Policy completeness flag |
 | `browser_payload` | `BrowserExtensionScanPayloadV2` | Required for `api_version="2.0"` + `browser_extension` | Rejects `email_payload` / `future_payload` |
 
-**HTTP Request Limits:**
+**HTTP Request Limits & Headers:**
 - Max request body size: `INTEGRATION_MAX_REQUEST_BYTES = 600_000` bytes (`600 KB`, enforced before JSON parsing; extension enforces `550_000` bytes client-side cap).
-- Required headers: `X-PhishLens-Client-Id`, `Authorization: Bearer <session_token>`, `Origin: chrome-extension://<32-char-id>` (when strict origin check enabled).
+- Required headers: `X-PhishLens-Client-Id`, `Authorization: Bearer <session_token>`, `Origin: chrome-extension://<32-char-id>` (when strict origin check is enabled).
 
 ---
 
-### 2.2 Evidence-State Model (`EvidenceState`)
+### 2.2 Four-Layer Evidence & Authorization Boundary
 
-Every evidence group MUST carry an explicit state from:
+V2 enforces a strict separation across four layers so unavailable or imputed data can never masquerade as observed clean evidence:
 
-```text
-EvidenceState = "observed" | "reconstructed" | "truncated" | "unavailable"
-```
+#### Layer 1 — Browser Evidence State (`EvidenceState`)
+`EvidenceState = "observed" | "reconstructed" | "truncated" | "unavailable"`
 
-| State | Meaning | Zero / False Rule |
-|---|---|---|
-| `observed` | Directly measured by browser DOM/QR/navigation instrumentation without clipping. | `0` / `[]` / `false` means genuinely absent in observed DOM. |
-| `reconstructed` | Derived or normalized server-side (or from structured summaries) rather than raw source HTML. | Must not claim raw DOM fidelity where exact strings are absent. |
-| `truncated` | Observed count exceeded collection cap; clipped deterministically with original count preserved when known. | Must record `observed_total_*` when available; never pretend full coverage. |
-| `unavailable` | Instrumentation not available, failed, pending, or unsupported in current context. | Value MUST be `null` (or explicit `unavailable` status) — **NEVER** `0` or `false`. |
+- `observed`: Directly measured by browser DOM/QR/navigation instrumentation without clipping. `0` / `[]` / `false` means genuinely absent in observed DOM.
+- `reconstructed`: Derived or normalized from structured browser summaries rather than raw source HTML.
+- `truncated`: Observed count exceeded collection cap; clipped deterministically with original count preserved when known.
+- `unavailable`: Instrumentation not available, failed, pending, or unsupported. Value MUST be `null` (never `0` or `false`).
 
-**Policy Guard Missing-Evidence Rules:**
-- **Prevents `ALLOW` (resolves fail-closed to `WARN` or `BLOCK`):**
-  - Sanitizer rejection / provenance failure (`BLOCK`).
-  - Missing or `unavailable` ML result (`MLPredictionStatus.UNAVAILABLE` / `INVALID`).
-  - Missing, disabled, or `unavailable` required threat-intelligence provider (`URLhaus` or `Google Safe Browsing`).
-  - Pending or `unavailable` QR evidence (`qr_state in {"pending", "unavailable"}`) when QR candidates exist on the page or scan type is `qr_code`.
-  - Contradictory or malformed evidence (`BLOCK`).
-- **Does NOT independently block `ALLOW` (when explicitly documented & bounded):**
-  - `redirect_state == "unavailable"` with `redirect_count = null` in V2 Stage 1 (because Chrome MV3 `content.js` does not yet track server-side HTTP redirect hops without adding `webRequest` permissions). Backend maps unavailable `redirect_count` to documented default `0.0` *only* for the ML vector while recording `redirect_state="unavailable"` in audit metadata.
-  - `structural_html_state == "unavailable"` when `forms_state` and `standalone_inputs` are `"observed"` and `text_state` is `"observed"` or `"truncated"`.
+#### Layer 2 — Model Input Availability
+Every feature `0..17` in Section 4 defines its exact source, transformation, whether it is directly observed or reconstructed, whether model input can be produced, and whether bounded Stage 1 imputation is permitted. **Imputed values are never labeled `observed` and are recorded in `imputed_features` telemetry.**
+
+#### Layer 3 — ML Inference Status (`MLPredictionStatus`)
+`MLPredictionStatus = "available" | "unavailable" | "invalid"`
+- `MLInferenceAdapter` fails closed (`UNAVAILABLE` / `INVALID`, `risk_probability=None`) on incompatible runtime, invalid/tampered artifacts, feature-order mismatch, wrong vector length, `NaN`/`Inf`, boolean coercion, or invalid input types.
+
+#### Layer 4 — Policy Guard Authorization (`ALLOW` / `WARN` / `BLOCK`)
+Deterministic Policy Guard evaluates Layer 1 completeness, Layer 3 ML status, Threat Intelligence, Sanitizer provenance/findings, and QR/UPI evidence.
+
+**Conditions That Prevent `ALLOW` (Fail-Closed to `WARN` or `BLOCK`):**
+1. Sanitizer rejection, invalid provenance seal, or target mismatch (`BLOCK`).
+2. `MLPredictionStatus.UNAVAILABLE` or `MLPredictionStatus.INVALID` (never coerced to zero risk).
+3. Missing, disabled, or `unavailable` required threat-intelligence provider (`URLhaus` or `Google Safe Browsing`).
+4. `forms_state == "unavailable"` or `forms_state == "truncated"`.
+5. `standalone_inputs.state == "unavailable"`.
+6. `text_state == "unavailable"`.
+7. `qr_observations.qr_state == "pending"` or `qr_observations.qr_state == "unavailable"` (including QR detector errors where `candidate_count == 0` — an unavailable detector is **never** treated as `not_found`).
+8. `qr_observations.candidate_count > len(qr_observations.payloads)` (QR truncation).
+9. `redirect_state == "unavailable"` (`redirect_count is None`): Policy Guard MUST NOT authorize `ALLOW` on unverified redirect evidence (resolves fail-closed as incomplete evidence unless a verified redirect observer is enabled).
+10. Any contradictory or malformed evidence (`BLOCK`).
 
 ---
 
@@ -83,29 +86,29 @@ EvidenceState = "observed" | "reconstructed" | "truncated" | "unavailable"
 
 | Field | Type | Bounds | State / Rules |
 |---|---|---|---|
-| `url` | `str` | `1..2048` chars | Query/fragment secrets scrubbed before send |
+| `url` | `str` | `1..2048` chars | Original browser URL with secret query/fragment values scrubbed (userinfo preserved for `@` detection) |
 | `source_url` | `str \| None` | `<= 2048` chars | Optional parent page URL (used for QR scans) |
-| `input_type` | `"url" \| "html" \| "text"` | Default `"url"` | Browser scans keep `"url"` so TI + ML both run |
+| `input_type` | `"url" \| "html" \| "text"` | Default `"url"` | Browser scans keep `"url"` so TI + ML both run; V2 text/HTML/UPI/QR still pass through `InputSanitizationService` |
 | `page_title` | `str \| None` | `<= 512` chars | Trimmed `document.title` |
-| `text_excerpt` | `str \| None` | `<= 16_000` chars | Extracted `document.body.innerText` (extension caps at `3000..4000` chars) |
-| `text_state` | `EvidenceState` | `"observed" \| "truncated" \| "unavailable"` | `"truncated"` if `innerText` length exceeded extension slice limit |
-| `structural_html_excerpt` | `str \| None` | `<= 32_768` chars | Optional sanitized structural tags only (`<form>`, `<input>`, `<a>` metadata); **NO** values, scripts, styles, cookies, or full-page HTML |
+| `text_excerpt` | `str \| None` | `<= 16_000` chars | Extracted `document.body.innerText` (`null` if `text_state="unavailable"`) |
+| `text_state` | `EvidenceState` | `"observed" \| "truncated" \| "unavailable"` | `"truncated"` if `innerText` exceeded cap; `"unavailable"` iff `text_excerpt is None` |
+| `structural_html_excerpt` | `str \| None` | `<= 32_768` chars | Optional sanitized structural `<form>`/`<input>` skeleton only; **NO** values, scripts, styles, cookies, arbitrary `<a>` links, or full-page HTML |
 | `structural_html_state` | `EvidenceState` | `"observed" \| "reconstructed" \| "truncated" \| "unavailable"` | `"unavailable"` if omitted |
-| `observed_total_form_count` | `int \| None` | `0..10_000` | Actual `document.querySelectorAll("form").length` (or `null` if unavailable) |
+| `observed_total_form_count` | `int \| None` | `0..10_000` | Actual `document.querySelectorAll("form").length` (`null` iff `forms_state="unavailable"`) |
 | `forms_state` | `EvidenceState` | `"observed" \| "truncated" \| "unavailable"` | `"truncated"` when `observed_total_form_count > len(forms)` |
-| `forms` | `tuple[BrowserExtensionFormSignalV2, ...]` | `<= 32` items | Clipped deterministically |
-| `external_form_actions` | `tuple[str, ...]` | `<= 32` items, each `<= 2048` chars | Distinct sanitized external `<form action>` and `<button/input formaction>` URLs |
+| `forms` | `tuple[BrowserExtensionFormSignalV2, ...]` | `<= 32` items | **One entry per observed `<form>`**; duplicate action URLs on distinct forms MUST be preserved |
+| `external_form_actions` | `tuple[str, ...]` | `<= 32` items, each `<= 2048` chars | Distinct sanitized external `button[formaction]` and `input[formaction]` targets (plus external `<form action>` targets) |
 | `standalone_inputs` | `StandaloneSensitiveInputsV2` | Required object | Captures inputs outside `<form>` elements |
-| `upi_links` | `tuple[str, ...]` | `<= 16` items, each `<= 2048` chars | Distinct `upi://` `<a>` / `<form action>` URIs (query secrets redacted where non-UPI) |
+| `upi_links` | `tuple[str, ...]` | `<= 16` items, each `<= 2048` chars | Distinct `upi://` `<a>` / `<form action>` URIs (kept strictly separate from `form_actions` unless `<form action^="upi://">`) |
 | `qr_observations` | `QRScanEvidenceV2` | Required object | Explicit lifecycle & bounded payloads (never base64 image data) |
-| `redirect_count` | `int \| None` | `0..50` or `null` | **Default `null`** unless genuinely measured |
-| `redirect_state` | `EvidenceState` | Default `"unavailable"` | Must be `"unavailable"` whenever `redirect_count` is `null` |
+| `redirect_count` | `int \| None` | `0..50` or `null` | **Bidirectional invariant:** `redirect_count is None` **iff** `redirect_state == "unavailable"`; `redirect_state == "observed"` **iff** `redirect_count` is a non-negative `int` |
+| `redirect_state` | `EvidenceState` | `"observed" \| "unavailable"` | Default `"unavailable"` in Stage 1 |
 | `client_advisory_verdict` | `str \| None` | `<= 32` chars | Informational only; ignored for Policy Guard authority |
 | `client_advisory_score` | `float \| None` | `0.0..100.0`, finite | Informational only; ignored for Policy Guard authority |
 
 #### Form Item (`BrowserExtensionFormSignalV2`, `extra="forbid"`)
-- `sanitized_action_url: str | None` (`<= 2048` chars; query secret values stripped)
-- `normalized_action_hostname: str | None` (`<= 255` chars; informational, backend recomputes cross-origin)
+- `sanitized_action_url: str | None` (`<= 2048` chars; `null` when `<form>` has no `action` attribute or empty/`#`; secret query/fragment values stripped)
+- `normalized_action_hostname: str | None` (`<= 255` chars; advisory only — backend recomputes cross-origin)
 - `method: Literal["GET", "POST", "UNKNOWN"]`
 - `input_count: int` (`0..500`)
 - `has_password: bool`
@@ -114,18 +117,17 @@ EvidenceState = "observed" | "reconstructed" | "truncated" | "unavailable"
 - `has_upi: bool`
 - `sensitive_field_kinds: tuple[str, ...]` (`<= 16` items, each `<= 32` chars)
 
-**Server-Side Authority Rule:** Backend calculates `cross_origin` itself from `url` vs `sanitized_action_url` (or `external_form_actions`) using `normalize_hostname()`. Client-supplied cross-origin indicators are advisory only.
-
 #### Standalone Inputs (`StandaloneSensitiveInputsV2`, `extra="forbid"`)
-- `state: EvidenceState` (`"observed" | "unavailable"`)
-- `has_password_input: bool`
-- `has_pin_otp_input: bool`
-- `has_credit_card_input: bool`
-- `has_upi_input: bool`
-- `password_count: int` (`0..200`)
-- `pin_otp_count: int` (`0..200`)
-- `credit_card_count: int` (`0..200`)
-- `upi_input_count: int` (`0..200`)
+- `state: Literal["observed", "unavailable"]`
+- `has_password_input: bool | None`
+- `has_pin_otp_input: bool | None`
+- `has_credit_card_input: bool | None`
+- `has_upi_input: bool | None`
+- `password_count: int | None` (`0..200`)
+- `pin_otp_count: int | None` (`0..200`)
+- `credit_card_count: int | None` (`0..200`)
+- `upi_input_count: int | None` (`0..200`)
+- **Validator Invariant:** `state == "unavailable"` **iff** all 8 count/boolean fields are `None`. `state == "observed"` **iff** all 8 fields are non-`None`.
 
 #### QR / UPI Evidence (`QRScanEvidenceV2` & `BrowserExtensionQrSignalV2`, `extra="forbid"`)
 - `QRScanEvidenceV2`:
@@ -134,57 +136,64 @@ EvidenceState = "observed" | "reconstructed" | "truncated" | "unavailable"
   - `payloads: tuple[BrowserExtensionQrSignalV2, ...]` (`<= 8` items)
 - `BrowserExtensionQrSignalV2`:
   - `raw_payload: str` (`1..2048` chars; raw decoded QR string — never base64 image data)
-  - `is_url: bool`
+  - `is_url: bool` *(advisory only; backend parses `raw_payload` authoritatively)*
   - `scheme: str` (`<= 32` chars)
-  - `decoded_url: str | None` (`<= 2048` chars; secret query params redacted for `http`/`https`)
-  - `is_upi: bool`
-  - *(Removed from authoritative contract: client `payee_domain_match` MUST NOT be sent as authoritative; backend parses `upi://pay?...` `pa` & `am` and computes `payee_domain_match` server-side.)*
+  - `decoded_url: str | None` (`<= 2048` chars; secret query/fragment params redacted for `http`/`https`)
+  - `is_upi: bool` *(advisory only; backend detects `upi://` from `raw_payload`)*
+  - **No `payee_domain_match`:** Client MUST NOT supply `payee_domain_match` as authoritative; backend parses `upi://pay?...` `pa` & `am` and computes `payee_domain_match` server-side.
+- **Multi-QR & Truncation Rules:**
+  - Backend evaluates **every** payload in `payloads` (up to `8`), never only `payloads[0]`. A benign `payloads[0]` MUST NOT hide a malicious/UPI `payloads[1]`.
+  - If `candidate_count > len(payloads)`, QR evidence is truncated and prevents `ALLOW`.
+  - If `qr_state in {"pending", "unavailable"}`, `qr_data=None` is passed to ML (never fabricated) and Policy Guard prevents `ALLOW`.
+  - Non-UPI HTTP(S) QR destinations undergo secret-query/fragment redaction and Threat Intel / Policy Guard evaluation.
 
 ---
 
-## 3. Privacy & Sanitization Rules (Mandatory)
+## 3. Privacy & Sanitization Rules
 
 1. **Extension pre-transmission scrubbing:**
    - NEVER transmit `<input>` `.value` contents, passwords, PINs, OTPs, CVVs, card numbers, cookies, `Authorization` headers, or `chrome.storage.session` bearer tokens.
-   - Redact secret query parameters (`token`, `auth`, `key`, `api_key`, `apikey`, `secret`, `password`, `otp`, `pin`, `session`) and fragments from `url`, `source_url`, `sanitized_action_url`, `external_form_actions`, and `decoded_url` (preserving UPI `pa`, `pn`, `am`, `cu` in `upi://pay` URIs for backend fraud scoring while omitting unnecessary PII notes).
-   - NEVER transmit raw base64 QR image blobs (`data:image/...`).
-   - NEVER transmit full-page HTML or inline `<script>` contents.
-2. **Backend sanitization & persistence:**
-   - `InputSanitizationService` runs fail-closed before ML/LLM/Policy Guard.
-   - Text/structural HTML passed to ML or LLM is bounded and scrubbed of hidden CSS/Unicode prompt-injection vectors and PII; raw prompts, secrets, and sanitizer HMAC seals are never logged or persisted in API responses or `AuditLog`.
+   - Redact secret query parameters (`token`, `auth`, `key`, `api_key`, `apikey`, `secret`, `password`, `otp`, `pin`, `session`) and secret fragments from `url`, `source_url`, `sanitized_action_url`, `external_form_actions`, and `decoded_url` (preserving UPI `pa`, `pn`, `am`, `cu` in `upi://pay` URIs).
+   - NEVER transmit raw base64 QR image blobs (`data:image/...`), full-page HTML, or inline `<script>` contents.
+2. **Backend sanitization:**
+   - Even when `input_type="url"`, V2 `text_excerpt`, `structural_html_excerpt`, `upi_links`, and `qr_observations` MUST pass through `InputSanitizationService` before ML/LLM/Policy Guard.
 
 ---
 
-## 4. Exact 18-Feature ML v3 Mapping (`FEATURE_CONTRACT.md` Order `0..17`)
+## 4. Exact 18-Feature ML v3 Mapping & Adapter Contract
 
-Model requires `18` finite `float64` features in exact `ml_engine/models/feature_names.json` order, invoked with `use_whois=False`.
+**Strict Runtime & Integrity (`ml_engine/requirements-py311.txt`):**
+- Runtime: Python `3.11.15`, `scikit-learn==1.5.0`, `joblib==1.4.2`, `numpy>=1.26.4,<2.5`, `levenshtein==0.25.1`, `python-whois==0.8.0` (`beautifulsoup4==4.12.3` only if backend imports `ml_engine/scripts/sanitizer.py`; no `pandas`/`matplotlib`/`seaborn`).
+- Startup flags: `verify_sha256=True`, `strict_version_check=True`, `use_whois=False`.
+- Artifact hashes: `model.pkl` = `5b2e26b01abd1da93372845bfdf42978bc526756ce4e3e48b1b27135383f1484`; canonical LF `feature_names.json` = `4b77765e3348b2fef47aac816a1fd567605fc1a34bf42480e132ddc1587e7ff7`; `classes_ == [0, 1]`, `n_features_in_ == 18`.
+- **Threshold Precedence:** `Settings.ML_THRESHOLD` (`0.35`) is authoritative for Policy Guard; `MLInterface`'s standalone `0.5` display label (`"SAFE"`/`"PHISHING"`) is ignored.
+- **Hostname Note:** `ml_engine` `extract_domain()` strips leading `www.` while backend `normalize_hostname()` preserves it unless allowlist-normalized; both are kept distinct.
 
-| Idx | Feature Name | V2 Evidence Source | Evidence State | Transformation / Backend Adapter Rule | Reconstruction Status | Behavior When Unavailable / Truncated |
-|---:|---|---|---|---|---|---|
-| `0` | `url_length` | `browser_payload.url` | `observed` | Normalized/trimmed `url` -> `extract_features(url=...)` | Faithful (`observed`) | Rejects request if `url` missing (`422`) |
-| `1` | `domain_length` | `browser_payload.url` | `observed` | `extract_features(url=...)` (IDNA/strip `www.`) | Faithful (`observed`) | `0.0` for non-host schemes |
-| `2` | `subdomain_count` | `browser_payload.url` | `observed` | `extract_features(url=...)` | Faithful (`observed`) | `0.0` for IP literals |
-| `3` | `dot_count` | `browser_payload.url` | `observed` | `extract_features(url=...)` | Faithful (`observed`) | Computed deterministically from `url` |
-| `4` | `hyphen_count` | `browser_payload.url` | `observed` | `extract_features(url=...)` | Faithful (`observed`) | Computed deterministically from `url` |
-| `5` | `at_symbol_count` | `browser_payload.url` | `observed` | `extract_features(url=...)` | Faithful (`observed`) | Computed deterministically from `url` |
-| `6` | `ip_literal` | `browser_payload.url` | `observed` | `extract_features(url=...)` | Faithful (`observed`) | `0.0` unless valid IPv4/IPv6 host |
-| `7` | `suspicious_keywords_count` | `url` + `page_title` + `text_excerpt` | `observed` / `truncated` / `unavailable` | Combine normalized `page_title` + `text_excerpt` (+ sanitized structural HTML if present) into `dom_text` | Partial if `text_state="truncated"`; URL-only if `"unavailable"` | Never fabricates keywords; `text_state="unavailable"` logged in `PolicyReason` |
-| `8` | `shannon_entropy` | `browser_payload.url` | `observed` | `extract_features(url=...)` | Faithful (`observed`) | `0.0` if empty |
-| `9` | `levenshtein_min_distance` | `browser_payload.url` | `observed` | `extract_features(url=...)` (NFKC + homoglyph skeleton) | Faithful (`observed`) | Computed from normalized `url` |
-| `10` | `whois_age_days` | Backend policy (`use_whois=False`) | `unavailable` (disabled by policy) | Always `use_whois=False` -> `0.0` in Stage 1 (`<5 ms` deterministic) | Intentionally disabled (`0.0`) | No live WHOIS network call |
-| `11` | `form_count` | `observed_total_form_count`, `forms` | `observed` / `truncated` | Pass all `sanitized_action_url` entries (+ placeholders only up to `min(observed_total_form_count, 32)`? **No**: pass actual `form_actions` list without fabricating fake URLs; record truncation in policy metadata) | Faithful up to `32` forms | If `forms_state="unavailable"`, ML adapter treats form count as `0` in vector and Policy Guard blocks `ALLOW` |
-| `12` | `cross_origin_form_count` | `forms[].sanitized_action_url` + `external_form_actions` vs `url` | `observed` / `truncated` | Backend builds `form_actions` from `forms[].sanitized_action_url` union `external_form_actions`; `extract_features` counts cross-origin vs `url` host | Faithful for observed actions (covers `button/input[formaction]`) | If truncated/unavailable, Policy Guard prevents `ALLOW` |
-| `13` | `has_password_field` | `structural_html_excerpt` or `forms[].has_password` / `standalone_inputs.has_password_input` | `observed` / `reconstructed` | If `structural_html_excerpt` contains `<input type="password">`, extractor detects directly; else if `has_password` or `standalone_inputs.has_password_input` is `True`, backend adapter includes a canonical non-value `<input type="password" name="password">` marker in `dom_text` (`reconstructed`) | Faithful via `reconstructed` boolean -> `<input type="password">` | Never sets `True` unless observed in HTML or `has_password` flag |
-| `14` | `has_upi_form` | `upi_links`, `forms[].has_upi`, `standalone_inputs.has_upi_input`, `text_excerpt` | `observed` / `reconstructed` | Backend includes `upi_links` in `form_actions` / `dom_text` + UPI marker if `has_upi`/`has_upi_input` is `True` | Faithful | `0.0` if genuinely absent |
-| `15` | `qr_upi_amount` | `qr_observations.payloads[0].raw_payload` (first `is_upi=True`) | `observed` / `unavailable` | Pass `{"type": "upi", "payload": raw_payload}` to `MLInterface.predict(qr_data=...)`; backend parses `am` | Faithful (`server-parsed`) | `0.0` if `qr_state="not_found"`; `pending`/`unavailable` blocks `ALLOW` |
-| `16` | `qr_upi_payee_domain_match` | `qr_observations.payloads` (`is_upi=True`) + `url` | `observed` / `unavailable` | Computed **server-side** by `feature_extraction.py` from `pa` VPA vs `url` host | Faithful (`server-parsed`) | Never uses client boolean |
-| `17` | `redirect_count` | `browser_payload.redirect_count` + `redirect_state` | `unavailable` (Stage 1) / `observed` | When `redirect_count is None` (`redirect_state="unavailable"`), pass `0` to `MLInterface.predict` and record `redirect_state="unavailable"` in telemetry | `unavailable` in Stage 1 | Never fabricated client-side as observed `0` |
+| Idx | Feature Name | V2 Source | Layer 1 / 2 Rule & Transformation | Reconstruction / Imputation |
+|---:|---|---|---|---|
+| `0` | `url_length` | `url` | Original browser `url` (userinfo preserved, secret query/fragments scrubbed) -> `extract_features(url=...)` | Observed (`422` if missing) |
+| `1` | `domain_length` | `url` | `extract_features(url=...)` | Observed |
+| `2` | `subdomain_count` | `url` | `extract_features(url=...)` | Observed |
+| `3` | `dot_count` | `url` | `extract_features(url=...)` | Observed |
+| `4` | `hyphen_count` | `url` | `extract_features(url=...)` | Observed |
+| `5` | `at_symbol_count` | `url` | `extract_features(url=...)` (userinfo preserved) | Observed |
+| `6` | `ip_literal` | `url` | `extract_features(url=...)` | Observed |
+| `7` | `suspicious_keywords_count` | `url`, `page_title`, `text_excerpt` | Combine sanitized `page_title` + `text_excerpt` into `dom_text` | Partial if `truncated`; URL-only if `unavailable` (blocks `ALLOW`) |
+| `8` | `shannon_entropy` | `url` | `extract_features(url=...)` | Observed |
+| `9` | `levenshtein_min_distance` | `url` | `extract_features(url=...)` | Observed |
+| `10` | `whois_age_days` | Backend policy | `use_whois=False` -> deterministic `0.0` | Intentionally disabled (`0.0` model input, not observed WHOIS) |
+| `11` | `form_count` | `forms` (up to `32`) | **One `form_actions` entry per `<form>`** (duplicates preserved; `null` action -> `""`). Do **not** add `<a>` `upi_links` here | Observed up to `32`; `truncated`/`unavailable` blocks `ALLOW` |
+| `12` | `cross_origin_form_count` | `forms[].sanitized_action_url` + `external_form_actions` vs `url` | Backend builds `form_actions` from `forms` + distinct `external_form_actions` (`button/input[formaction]`); `extract_features` counts cross-origin vs `url` | Observed for captured actions; `truncated`/`unavailable` blocks `ALLOW` |
+| `13` | `has_password_field` | `structural_html_excerpt` or `forms[].has_password` / `standalone_inputs.has_password_input` | If `structural_html_excerpt` lacks `<input type="password">` and boolean is `True`, append `<input type="password" name="password">` to `dom_text` | `reconstructed` marker; `unavailable` blocks `ALLOW` |
+| `14` | `has_upi_form` | `forms[].has_upi`, `standalone_inputs.has_upi_input`, `upi_links` | If `has_upi` or `has_upi_input` or `upi_links` non-empty, append verified marker `<input type="text" name="vpa">` to `dom_text` (keep `<a>` `upi_links` out of `form_actions`) | `reconstructed` marker (`<input type="text" name="vpa">`) |
+| `15` | `qr_upi_amount` | `qr_observations.payloads` | Backend parses all `payloads` server-side for `upi://`; passes worst-case UPI `raw_payload` as `qr_data={"type":"upi","payload":...}` | Observed (`server-parsed`); `pending`/`unavailable`/`truncated` blocks `ALLOW` |
+| `16` | `qr_upi_payee_domain_match` | `qr_observations.payloads` + `url` | Computed server-side by `feature_extraction.py` from actual VPA `pa` vs `url` | Observed (`server-parsed`); never trusts client boolean |
+| `17` | `redirect_count` | `redirect_count`, `redirect_state` | `observed` -> pass `int`; `unavailable` (`null`) -> Stage 1 adapter imputes `0` (`imputed_features=["redirect_count"]`), Policy Guard blocks `ALLOW` | Imputed `0` only when `unavailable` (logged in telemetry, never `ALLOW`) |
 
 ---
 
-## 5. Phase A Review & Approval Gate
+## 5. Phase A.3 Second Peer-Review Gate
 
-Before publishing `backend/docs/INTEGRATION_CONTRACT_V2.md` and authorizing Phase B:
-1. **Member 2 (Extension Developer)** must return a read-only review verifying every field against Chrome MV3 DOM/QR capabilities, size limits, async QR lifecycle, and privacy invariants.
-2. **Member 3 (ML Engineer)** must return a read-only review verifying exact 18-feature mapping, `reconstructed` password/UPI markers, server-side UPI parsing, `use_whois=False`, and fail-closed ML posture.
-3. **Member 1 (Backend Lead)** will resolve any feedback, publish `backend/docs/INTEGRATION_CONTRACT_V2.md`, record its commit hash & SHA-256, and explicitly authorize Phase B.
+Before Member 1 publishes `backend/docs/INTEGRATION_CONTRACT_V2.md` and authorizes Phase B:
+1. **Member 2** must review this exact SHA-256 for Chrome MV3 DOM/QR feasibility, privacy scrubbing, and gateway compatibility.
+2. **Member 3** must review this exact SHA-256 to confirm B1–B5 and NB1–NB6 are resolved.
